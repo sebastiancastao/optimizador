@@ -30,6 +30,19 @@ function subtasksFrom(value) {
   return subtasks;
 }
 
+const statuses = new Set(["running", "paused", "pending", "done"]);
+
+function statusLogFrom(value) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 100) return null;
+  const log = [];
+  for (const item of value) {
+    if (!item || !statuses.has(item.status) || !timestamp(item.at)) return null;
+    log.push({ status: item.status, at: item.at });
+  }
+  return log;
+}
+
 function taskFrom(input, id) {
   if (!input || input.id !== id || typeof input.title !== "string" ||
       !input.title.trim() || input.title.length > 100 || !allowedCategories.has(input.category) ||
@@ -47,11 +60,13 @@ function taskFrom(input, id) {
       (plannedStart != null && input.goal !== null && plannedStart >= input.goal)) return null;
   const subtasks = subtasksFrom(input.subtasks);
   if (subtasks === null) return null;
+  const statusLog = statusLogFrom(input.statusLog);
+  if (statusLog === null) return null;
 
   return {
     id, title: input.title, description: input.description, category: input.category,
     goal: input.goal, effort: input.effort, recurring: input.recurring,
-    execution, plannedStart, subtasks,
+    execution, plannedStart, subtasks, statusLog,
     createdAt: input.createdAt, startedAt: input.startedAt, finishedAt: input.finishedAt,
     runningSince: input.runningSince, sessions: input.sessions.map(({ start, end }) => ({ start, end })),
   };
@@ -85,7 +100,8 @@ function merge(records, changes) {
       const start = task.plannedStart === undefined ? previous?.task?.plannedStart ?? null : task.plannedStart;
       const plannedStart = start !== null && task.goal !== null && start >= task.goal ? null : start;
       const subtasks = task.subtasks ?? previous?.task?.subtasks ?? [];
-      next[id] = { changedAt, task: { ...task, execution, plannedStart, subtasks } };
+      const statusLog = task.statusLog ?? previous?.task?.statusLog;
+      next[id] = { changedAt, task: { ...task, execution, plannedStart, subtasks, ...(statusLog ? { statusLog } : {}) } };
     }
   }
 
@@ -97,7 +113,10 @@ function merge(records, changes) {
       const entry = next[task.id];
       next[task.id] = {
         changedAt: Math.max(entry.changedAt, next[active.id].changedAt),
-        task: { ...task, runningSince: null, sessions: [...task.sessions, { start: task.runningSince, end: active.runningSince }] },
+        task: {
+          ...task, runningSince: null, sessions: [...task.sessions, { start: task.runningSince, end: active.runningSince }],
+          ...(task.statusLog ? { statusLog: [...task.statusLog, { status: "paused", at: active.runningSince }].slice(-100) } : {}),
+        },
       };
     }
   }

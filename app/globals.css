@@ -285,12 +285,13 @@ h1, h2, h3, p { margin: 0; }
   .focus-decoration { right: 4px; }
 }
 @media (max-width: 790px) {
-  .workspace { grid-template-columns: 1fr; }
+  .workspace { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: relative; height: auto; padding: 12px 17px 0; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 9px; border-right: 0; border-bottom: 1px solid var(--border); }
   .brand { margin: 0; font-size: 1.45rem; }
   .brand-mark { width: 34px; height: 34px; border-radius: 9px; }
   .brand-mark svg { width: 21px; height: 21px; }
-  .sidebar-nav { display: flex; flex: 1 1 100%; order: 1; gap: 8px; margin: 0; }
+  .sidebar-nav { display: flex; flex: 1 1 100%; order: 1; gap: 8px; margin: 0; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .nav-link { flex: none; }
   .nav-label, .profile { display: none; }
   .nav-link { min-height: 39px; gap: 6px; padding: 0 9px; border-bottom: 2px solid transparent; border-radius: 7px 7px 0 0; font-size: .8125rem; }
   .nav-link.current { border-bottom-color: var(--brand); }

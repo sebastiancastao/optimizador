@@ -4,6 +4,7 @@ import "@fontsource-variable/inter";
 import "./globals.css";
 import "./parallel.css";
 import "./handwriting.css";
+import "./analysis.css";
 
 export const metadata: Metadata = {
   title: "Pulso · Productividad personal",

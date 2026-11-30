@@ -16,6 +16,8 @@ export type Session = { start: number; end: number };
 export type Subtask = { id: string; title: string; done: boolean };
 export const SUBTASK_LIMIT = 50;
 export const SUBTASK_TITLE_LIMIT = 200;
+export type StatusChange = { status: TaskStatus; at: number };
+export const STATUS_LOG_LIMIT = 100;
 export type Task = {
   id: string;
   title: string;
@@ -32,6 +34,7 @@ export type Task = {
   runningSince: number | null;
   sessions: Session[];
   subtasks?: Subtask[];
+  statusLog?: StatusChange[];
   example?: true;
 };
 
@@ -174,6 +177,41 @@ export function trackTask(tasks: Task[], id: string, action: "start" | "pause" |
     }
     const stopped = closeSession(task, now);
     return action === "finish" ? { ...stopped, finishedAt: now } : stopped;
+  });
+}
+
+// Rebuilds a status history from the timer data, for tasks created before status changes were logged.
+export function derivedStatusLog(task: Task): StatusChange[] {
+  const log: StatusChange[] = [{ status: "pending", at: task.createdAt }];
+  for (const { start, end } of task.sessions) log.push({ status: "running", at: start }, { status: "paused", at: end });
+  if (task.runningSince !== null) log.push({ status: "running", at: task.runningSince });
+  if (!task.sessions.length && task.runningSince === null && task.startedAt !== null && task.finishedAt === null) {
+    log.push({ status: "paused", at: task.startedAt });
+  }
+  if (task.finishedAt !== null) {
+    const last = log.at(-1)!;
+    if (last.status === "paused" && last.at === task.finishedAt) log.pop();
+    log.push({ status: "done", at: task.finishedAt });
+  }
+  return log;
+}
+
+export function statusHistory(task: Task): StatusChange[] {
+  return task.statusLog?.length ? task.statusLog : derivedStatusLog(task);
+}
+
+// Appends a log entry to every task whose status differs between two snapshots.
+// Tasks whose status did not change keep their object identity, so they are not re-synced.
+export function recordStatusChanges(previous: Task[], next: Task[], now: number): Task[] {
+  const before = new Map(previous.map((task) => [task.id, task]));
+  return next.map((task) => {
+    const old = before.get(task.id);
+    const status = statusOf(task);
+    if (old && statusOf(old) === status) return task;
+    const at = status === "running" ? task.runningSince ?? now : status === "done" ? task.finishedAt ?? now : now;
+    const base = old ? statusHistory(old) : [{ status: "pending" as const, at: task.createdAt }];
+    const log = status === base.at(-1)?.status ? base : [...base, { status, at }];
+    return { ...task, statusLog: log.slice(-STATUS_LOG_LIMIT) };
   });
 }
 

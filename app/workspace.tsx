@@ -1,11 +1,12 @@
 "use client";
 
 import {
-  Activity, Bot, CalendarDays, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
+  Activity, Bot, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
   Clock3, Copy, FileText, Flag, LayoutGrid, ListChecks, Mail, MoreHorizontal,
   Pause, Pencil, Play, Plus, ScanText, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
 } from "lucide-react";
 import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import Analysis from "./analysis";
 import { acceptUpload, type CloudStatus, queueChanges, syncWorkspace } from "./cloud";
 import HandwritingReader from "./handwriting-reader";
 import type { TaskDraft } from "./handwriting";
@@ -13,7 +14,7 @@ import ParallelTimeline from "./parallel-timeline";
 import {
   agentPrompt, categories, type Category, clockTime, dayKey, durationLabel, elapsed,
   type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
-  opportunitiesFor, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
+  opportunitiesFor, recordStatusChanges, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
   subtaskProgress, type Task, type TaskFields, type TaskStatus, timerLabel, trackTask, type WorkspaceData,
 } from "./tasks";
 
@@ -25,6 +26,7 @@ const navigation = [
   { id: "tareas", label: "Mis tareas", icon: ListChecks },
   { id: "paralelo", label: "En paralelo", icon: ChartNoAxesGantt },
   { id: "automatizacion", label: "Automatización", icon: Sparkles },
+  { id: "analisis", label: "Análisis", icon: ChartColumn },
 ] as const;
 
 type View = (typeof navigation)[number]["id"];
@@ -203,9 +205,9 @@ export default function Workspace() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  function commit(change: (tasks: Task[]) => Task[]) {
+  function commit(change: (tasks: Task[]) => Task[], timestamp = Date.now()) {
     const current = latestData();
-    const tasks = change(current.tasks);
+    const tasks = recordStatusChanges(current.tasks, change(current.tasks), timestamp);
     const cloud = queueChanges(current, tasks);
     persist({ version: 1, tasks, cloud });
     if (cloud?.pending.length) requestSync.current();
@@ -224,7 +226,7 @@ export default function Workspace() {
       if (action === "pause") message = "Tarea en pausa. Guardamos tu tiempo.";
       if (action === "finish") message = "Tarea terminada a las " + clockTime(timestamp) + ".";
       return trackTask(tasks, id, action, timestamp);
-    });
+    }, timestamp);
     setNow(timestamp);
     if (message) setToast(message);
   }
@@ -239,7 +241,7 @@ export default function Workspace() {
         tasks.find((item) => item.id !== id && item.runningSince !== null && !isAgentTask(item));
       message = previous ? "Pusiste en pausa «" + previous.title + "»." : "Estado: " + statusLabels[status] + ".";
       return setTaskStatus(tasks, id, status, timestamp);
-    });
+    }, timestamp);
     setNow(timestamp);
     if (message) setToast(message);
   }
@@ -259,7 +261,7 @@ export default function Workspace() {
       // A running task handled by you pauses any other task you were timing (e.g. after reassigning it from an agent).
       const saved = next.find((task) => task.id === taskId);
       return saved && !isAgentTask(saved) && saved.runningSince !== null ? trackTask(next, taskId, "start", timestamp) : next;
-    });
+    }, timestamp);
     setNow(timestamp);
     setOverlay(null);
     if (created) setFilter("all");
@@ -294,6 +296,7 @@ export default function Workspace() {
     tareas: "Registra lo que haces y fija una hora meta para terminar.",
     paralelo: "Compara tu horario con el de tus agentes de IA.",
     automatizacion: "Encuentra tareas que puedes simplificar con un agente de IA.",
+    analisis: "Compara la hora meta de cada tarea con el momento en que cambió de estado.",
   };
   const syncLabel = cloudStatus === "saved"
     ? data.cloud?.pending.length ? "Sincronizando con Supabase" : "Guardado en Supabase"
@@ -364,6 +367,7 @@ export default function Workspace() {
           )}
           {view === "paralelo" && <ParallelTimeline tasks={tasks} now={now} edit={openTask} track={track} />}
           {view === "automatizacion" && <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} expanded />}
+          {view === "analisis" && <Analysis tasks={tasks} now={now} edit={openTask} />}
         </main>
       </div>
 
