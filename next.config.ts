@@ -1,9 +1,20 @@
 import type { NextConfig } from "next";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 
-const config: NextConfig = {
-  output: "export",
+const base: NextConfig = {
   devIndicators: false,
   poweredByHeader: false,
 };
 
-export default config;
+export default function config(phase: string): NextConfig {
+  if (phase !== PHASE_DEVELOPMENT_SERVER) return { ...base, output: "export" };
+
+  // In development, scripts/dev.mjs runs the workspace API (with .env loaded) on PULSO_API_PORT.
+  const apiPort = process.env.PULSO_API_PORT || "8787";
+  return {
+    ...base,
+    async rewrites() {
+      return [{ source: "/api/workspace", destination: `http://127.0.0.1:${apiPort}/api/workspace` }];
+    },
+  };
+}

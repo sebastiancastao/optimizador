@@ -4,9 +4,10 @@
   "private": true,
   "scripts": {
     "predev": "node scripts/prepare-ocr.mjs",
-    "dev": "next dev",
+    "dev": "node scripts/dev.mjs",
     "prebuild": "node scripts/prepare-ocr.mjs",
     "build": "next build && node scripts/build-worker.mjs",
+    "start": "node scripts/start.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
