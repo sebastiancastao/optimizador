@@ -1,0 +1,20 @@
+import type { Metadata } from "next";
+import type { ReactNode } from "react";
+import "@fontsource-variable/inter";
+import "./globals.css";
+import "./parallel.css";
+import "./handwriting.css";
+
+export const metadata: Metadata = {
+  title: "Pulso · Productividad personal",
+  description: "Registra tu tiempo, fija la hora meta de tus tareas y descubre qué puedes automatizar con IA.",
+  icons: { icon: "/pulso.png" },
+};
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="es">
+      <body>{children}</body>
+    </html>
+  );
+}

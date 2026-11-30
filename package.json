@@ -1,0 +1,26 @@
+{
+  "name": "pulso-productividad",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "predev": "node scripts/prepare-ocr.mjs",
+    "dev": "next dev",
+    "prebuild": "node scripts/prepare-ocr.mjs",
+    "build": "next build && node scripts/build-worker.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.2.0",
+    "@paddleocr/paddleocr-js": "0.4.2",
+    "lucide-react": "^0.577.0",
+    "next": "^16.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "^5.9.0"
+  }
+}

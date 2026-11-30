@@ -1,0 +1,255 @@
+export const TIME_ZONE = "America/Bogota";
+export const STORAGE_KEY = "pulso.workspace.v1";
+const minute = 60_000;
+
+export const categories = {
+  focus: "Trabajo profundo",
+  admin: "Administración",
+  meetings: "Reuniones",
+  planning: "Planificación",
+  personal: "Personal",
+} as const;
+
+export type Category = keyof typeof categories;
+export type Execution = "personal" | "agent";
+export type Session = { start: number; end: number };
+export type Task = {
+  id: string;
+  title: string;
+  category: Category;
+  description: string;
+  goal: number | null;
+  effort: number | null;
+  recurring: boolean;
+  execution?: Execution;
+  plannedStart?: number | null;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  runningSince: number | null;
+  sessions: Session[];
+  example?: true;
+};
+
+export type TaskFields = Pick<Task, "title" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart">;
+export type CloudChange = { id: string; task: Task | null; changedAt: number; token: string };
+export type CloudState = { initialized: boolean; pending: CloudChange[]; revision?: number };
+export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState };
+export type TaskStatus = "running" | "paused" | "pending" | "done";
+
+const dateParts = new Intl.DateTimeFormat("en-CA", {
+  timeZone: TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const clockParts = new Intl.DateTimeFormat("es-CO", {
+  timeZone: TIME_ZONE,
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const displayDay = new Intl.DateTimeFormat("es-CO", {
+  timeZone: TIME_ZONE,
+  weekday: "long",
+  day: "numeric",
+  month: "long",
+});
+const shortDay = new Intl.DateTimeFormat("es-CO", {
+  timeZone: TIME_ZONE,
+  day: "numeric",
+  month: "short",
+});
+
+export function dayKey(timestamp: number) {
+  return dateParts.format(timestamp);
+}
+
+export function clockTime(timestamp: number) {
+  return clockParts.format(timestamp);
+}
+
+export function fullDate(timestamp: number) {
+  return displayDay.format(timestamp);
+}
+
+export function fromLocalTime(date: string, time = "00:00") {
+  // Bogotá uses UTC−05:00 year-round.
+  return Date.parse(date + "T" + time + ":00-05:00");
+}
+
+export function goalLabel(goal: number | null, now: number) {
+  if (goal === null) return "Sin meta";
+  return dayKey(goal) === dayKey(now)
+    ? clockTime(goal)
+    : shortDay.format(goal) + " · " + clockTime(goal);
+}
+
+export function elapsed(task: Task, now: number, since = 0) {
+  const overlap = ({ start, end }: Session) => Math.max(0, end - Math.max(start, since));
+  const logged = task.sessions.reduce((total, session) => total + overlap(session), 0);
+  return logged + (task.runningSince === null ? 0 : overlap({ start: task.runningSince, end: now }));
+}
+
+export function durationLabel(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return hours ? hours + " h" + (remainder ? " " + remainder + " min" : "") : remainder + " min";
+}
+
+export function timerLabel(milliseconds: number) {
+  const seconds = Math.floor(milliseconds / 1000);
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+}
+
+export function statusOf(task: Task): TaskStatus {
+  if (task.finishedAt !== null) return "done";
+  if (task.runningSince !== null) return "running";
+  return task.startedAt === null ? "pending" : "paused";
+}
+
+export function isAgentTask(task: Task) {
+  return task.execution === "agent";
+}
+
+export function isExampleTask(task: Pick<Task, "id" | "example">) {
+  return task.example === true || task.id.startsWith("ejemplo-");
+}
+
+export const statusLabels: Record<TaskStatus, string> = {
+  running: "En curso",
+  paused: "En pausa",
+  pending: "Pendiente",
+  done: "Terminada",
+};
+
+export function newTask(fields: TaskFields, now: number, id: string = globalThis.crypto?.randomUUID?.() ?? now + "-" + Math.random().toString(36).slice(2)): Task {
+  return {
+    ...fields,
+    id,
+    createdAt: now,
+    startedAt: null,
+    finishedAt: null,
+    runningSince: null,
+    sessions: [],
+  };
+}
+
+function closeSession(task: Task, now: number): Task {
+  if (task.runningSince === null) return task;
+  return {
+    ...task,
+    runningSince: null,
+    sessions: [...task.sessions, { start: task.runningSince, end: Math.max(task.runningSince, now) }],
+  };
+}
+
+export function trackTask(tasks: Task[], id: string, action: "start" | "pause" | "finish", now: number) {
+  const selected = tasks.find((task) => task.id === id);
+  if (!selected || selected.finishedAt !== null) return tasks;
+  return tasks.map((task) => {
+    if (task.id !== id) {
+      return action === "start" && !isAgentTask(selected) && !isAgentTask(task) ? closeSession(task, now) : task;
+    }
+    if (action === "start") {
+      if (task.runningSince !== null) return task;
+      return { ...task, startedAt: task.startedAt ?? now, runningSince: now };
+    }
+    const stopped = closeSession(task, now);
+    return action === "finish" ? { ...stopped, finishedAt: now } : stopped;
+  });
+}
+
+type AgentTemplate = {
+  keywords: RegExp;
+  agent: string;
+  recommendation: string;
+  instructions: string;
+  ratio: number;
+};
+
+const templates: AgentTemplate[] = [
+  {
+    keywords: /\b(reunion\w*|meeting\w*|acta\w*|transcrip\w*|minuta\w*)\b/,
+    agent: "Agente de reuniones",
+    recommendation: "Extrae decisiones y próximos pasos de tus notas.",
+    instructions: "Lee las notas o la transcripción adjunta. Resume decisiones, tareas, responsables y fechas en una tabla. Marca los datos ausentes como pendientes de confirmar.",
+    ratio: 0.6,
+  },
+  {
+    keywords: /\b(informe\w*|reporte\w*|metric\w*|report\w*|resumen\w*)\b/,
+    agent: "Agente de informes",
+    recommendation: "Consolida los datos y prepara el primer borrador.",
+    instructions: "Usa las fuentes compartidas para preparar un informe con resumen ejecutivo, resultados, cambios relevantes y siguientes pasos. Cita los datos de origen y señala las cifras que requieren validación.",
+    ratio: 0.5,
+  },
+  {
+    keywords: /\b(correo\w*|email\w*|mensaje\w*|seguimiento\w*|inbox)\b/,
+    agent: "Agente de correo",
+    recommendation: "Clasifica los mensajes y redacta respuestas.",
+    instructions: "Clasifica los mensajes compartidos por urgencia y tema. Propón un borrador breve para cada respuesta pendiente. Entrega los borradores para revisión antes de cualquier envío.",
+    ratio: 0.5,
+  },
+  {
+    keywords: /\b(datos|hojas|tablas|csv|excel|clasifica\w*|consolida\w*|inventario\w*)\b/,
+    agent: "Agente de datos",
+    recommendation: "Ordena los datos y señala inconsistencias.",
+    instructions: "Revisa los datos compartidos, unifica formatos y separa las filas ambiguas o duplicadas. Devuelve una tabla, un resumen de cambios y las preguntas abiertas.",
+    ratio: 0.5,
+  },
+  {
+    keywords: /\b(investig\w*|compar\w*|busqueda\w*|research|documenta\w*)\b/,
+    agent: "Agente de investigación",
+    recommendation: "Reúne fuentes y sintetiza los hallazgos.",
+    instructions: "Prepara una síntesis con fuentes verificables, hallazgos, limitaciones y preguntas abiertas. Distingue hechos comprobados de inferencias.",
+    ratio: 0.4,
+  },
+  {
+    keywords: /\b(redact\w*|tradu\w*|articul\w*|publicacion\w*|contenido\w*|borrador\w*)\b/,
+    agent: "Agente de redacción",
+    recommendation: "Genera un borrador a partir de tus indicaciones.",
+    instructions: "Prepara un primer borrador a partir del material compartido. Respeta el tono y el público objetivo, y marca los pasajes que necesitan revisión.",
+    ratio: 0.4,
+  },
+];
+
+const recurringTemplate: AgentTemplate = {
+  keywords: /$^/,
+  agent: "Agente de procesos",
+  recommendation: "Convierte los pasos repetidos en una plantilla reutilizable.",
+  instructions: "Identifica las entradas, los pasos repetidos y el resultado esperado. Propón un flujo de trabajo, indica qué pasos se pueden delegar y señala las decisiones que requieren revisión humana.",
+  ratio: 0.3,
+};
+
+export type Opportunity = {
+  task: Task;
+  agent: string;
+  recommendation: string;
+  instructions: string;
+  savedMinutes: number | null;
+};
+
+export function opportunitiesFor(tasks: Task[], now: number): Opportunity[] {
+  return tasks.flatMap((task) => {
+    const description = (task.title + " " + task.description).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const template = templates.find((option) => option.keywords.test(description)) ?? (task.recurring ? recurringTemplate : null);
+    if (!template) return [];
+    const minutes = Math.round(elapsed(task, now) / minute);
+    const baseline = task.finishedAt === null ? task.effort ?? minutes : minutes || task.effort || 0;
+    const savedMinutes = baseline ? Math.round(baseline * template.ratio / 5) * 5 || 1 : null;
+    return [{ task, agent: template.agent, recommendation: template.recommendation, instructions: template.instructions, savedMinutes }];
+  }).sort((a, b) => (b.savedMinutes ?? 0) - (a.savedMinutes ?? 0));
+}
+
+export function agentPrompt({ task, instructions }: Opportunity) {
+  return [
+    "Tarea: " + task.title,
+    task.description && "Contexto: " + task.description,
+    task.goal !== null && "Hora meta: " + dayKey(task.goal) + " a las " + clockTime(task.goal) + " (Bogotá).",
+    "",
+    instructions,
+    "Pide los insumos que falten y presenta el resultado para revisión humana.",
+  ].filter((line) => line !== false).join("\n").replace(/\n{3,}/g, "\n\n");
+}

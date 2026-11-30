@@ -1,0 +1,10 @@
+node_modules/
+.next/
+out/
+dist/
+/public/vendor/paddleocr-0.4.2.js
+.npm-cache/
+.env*
+*.tsbuildinfo
+next-env.d.ts
+*.tgz

@@ -1,0 +1,21 @@
+.page-heading-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.note-trigger { min-height: 44px; background: #fff; color: var(--brand-dark); }
+.handwriting-reader { display: grid; gap: 12px; }
+.note-dropzone { display: grid; justify-items: center; gap: 8px; padding: 17px; border: 1px dashed #c9c8ec; border-radius: 10px; background: #f9f9ff; text-align: center; }
+.note-dropzone.dragging { border-color: var(--brand); background: #efeeff; }
+.note-dropzone strong { font-size: .875rem; }
+.note-icon { width: 40px; height: 40px; border-radius: 10px; }
+.note-upload-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 7px; }
+.note-upload-actions .button, .note-file .button { min-height: 36px; background: #fff; }
+.note-dropzone.with-photo { align-items: center; padding: 10px; }
+.note-preview { display: block; width: 100%; max-height: min(29dvh, 220px); object-fit: contain; }
+.note-file { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; }
+.note-file > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: .8125rem; }
+.note-progress { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 7px; background: #eeedff; color: #4740bd; font-size: .8125rem; }
+.note-progress svg { animation: note-rotate 1.1s linear infinite; }
+@keyframes note-rotate { to { transform: rotate(360deg); } }
+.note-result, .note-footer { margin-top: 0; }
+.note-review { color: var(--muted); font-size: .75rem; margin-top: 5px; }
+@media (hover: hover) and (pointer: fine) { .note-camera { display: none; } }
+@media (max-width: 560px) { .note-trigger { min-height: 38px; } }
+@media (prefers-reduced-motion: reduce) { .note-progress svg { animation: none; } }
