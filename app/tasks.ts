@@ -13,6 +13,9 @@ export const categories = {
 export type Category = keyof typeof categories;
 export type Execution = "personal" | "agent";
 export type Session = { start: number; end: number };
+export type Subtask = { id: string; title: string; done: boolean };
+export const SUBTASK_LIMIT = 50;
+export const SUBTASK_TITLE_LIMIT = 200;
 export type Task = {
   id: string;
   title: string;
@@ -28,10 +31,11 @@ export type Task = {
   finishedAt: number | null;
   runningSince: number | null;
   sessions: Session[];
+  subtasks?: Subtask[];
   example?: true;
 };
 
-export type TaskFields = Pick<Task, "title" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart">;
+export type TaskFields = Pick<Task, "title" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart" | "subtasks">;
 export type CloudChange = { id: string; task: Task | null; changedAt: number; token: string };
 export type CloudState = { initialized: boolean; pending: CloudChange[]; revision?: number };
 export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState };
@@ -125,7 +129,18 @@ export const statusLabels: Record<TaskStatus, string> = {
   done: "Terminada",
 };
 
-export function newTask(fields: TaskFields, now: number, id: string = globalThis.crypto?.randomUUID?.() ?? now + "-" + Math.random().toString(36).slice(2)): Task {
+const newId = () => globalThis.crypto?.randomUUID?.() ?? Date.now() + "-" + Math.random().toString(36).slice(2);
+
+export function newSubtask(title: string): Subtask {
+  return { id: newId(), title: title.trim().slice(0, SUBTASK_TITLE_LIMIT), done: false };
+}
+
+export function subtaskProgress(task: Pick<Task, "subtasks">) {
+  const list = task.subtasks ?? [];
+  return { done: list.filter((subtask) => subtask.done).length, total: list.length };
+}
+
+export function newTask(fields: TaskFields, now: number, id: string = newId()): Task {
   return {
     ...fields,
     id,
@@ -160,6 +175,17 @@ export function trackTask(tasks: Task[], id: string, action: "start" | "pause" |
     const stopped = closeSession(task, now);
     return action === "finish" ? { ...stopped, finishedAt: now } : stopped;
   });
+}
+
+// Moves a task to any status, including reopening a finished one. Logged time is always kept.
+export function setTaskStatus(tasks: Task[], id: string, status: TaskStatus, now: number) {
+  const selected = tasks.find((task) => task.id === id);
+  if (!selected || statusOf(selected) === status) return tasks;
+  const reopened = tasks.map((task) => task.id === id ? { ...closeSession(task, now), finishedAt: null } : task);
+  if (status === "running") return trackTask(reopened, id, "start", now);
+  if (status === "done") return trackTask(reopened, id, "finish", now);
+  return reopened.map((task) => task.id !== id ? task
+    : { ...task, startedAt: status === "paused" ? task.startedAt ?? now : null });
 }
 
 type AgentTemplate = {
@@ -244,9 +270,11 @@ export function opportunitiesFor(tasks: Task[], now: number): Opportunity[] {
 }
 
 export function agentPrompt({ task, instructions }: Opportunity) {
+  const steps = (task.subtasks ?? []).filter((subtask) => !subtask.done).map((subtask) => "- " + subtask.title);
   return [
     "Tarea: " + task.title,
     task.description && "Contexto: " + task.description,
+    steps.length > 0 && "Pasos pendientes:\n" + steps.join("\n"),
     task.goal !== null && "Hora meta: " + dayKey(task.goal) + " a las " + clockTime(task.goal) + " (Bogotá).",
     "",
     instructions,

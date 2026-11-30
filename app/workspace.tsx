@@ -3,18 +3,18 @@
 import {
   Activity, Bot, CalendarDays, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
   Clock3, Copy, FileText, Flag, LayoutGrid, ListChecks, Mail, MoreHorizontal,
-  Pause, Play, Plus, ScanText, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
+  Pause, Pencil, Play, Plus, ScanText, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
 } from "lucide-react";
-import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { acceptUpload, type CloudStatus, queueChanges, syncWorkspace } from "./cloud";
 import HandwritingReader from "./handwriting-reader";
 import type { TaskDraft } from "./handwriting";
 import ParallelTimeline from "./parallel-timeline";
 import {
   agentPrompt, categories, type Category, clockTime, dayKey, durationLabel, elapsed,
-  type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newTask, type Opportunity,
-  opportunitiesFor, statusLabels, statusOf, STORAGE_KEY, type Task, type TaskFields,
-  timerLabel, trackTask, type WorkspaceData,
+  type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
+  opportunitiesFor, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
+  subtaskProgress, type Task, type TaskFields, type TaskStatus, timerLabel, trackTask, type WorkspaceData,
 } from "./tasks";
 
 const initialTime = Date.UTC(2026, 10, 25, 15);
@@ -229,16 +229,36 @@ export default function Workspace() {
     if (message) setToast(message);
   }
 
-  function saveTask(fields: TaskFields, id: string | undefined, action: SaveAction) {
+  function changeStatus(id: string, status: TaskStatus) {
+    const timestamp = Date.now();
+    let message = "";
+    commit((tasks) => {
+      const task = tasks.find((item) => item.id === id);
+      if (!task || statusOf(task) === status) return tasks;
+      const previous = status === "running" && !isAgentTask(task) &&
+        tasks.find((item) => item.id !== id && item.runningSince !== null && !isAgentTask(item));
+      message = previous ? "Pusiste en pausa «" + previous.title + "»." : "Estado: " + statusLabels[status] + ".";
+      return setTaskStatus(tasks, id, status, timestamp);
+    });
+    setNow(timestamp);
+    if (message) setToast(message);
+  }
+
+  function updateSubtasks(id: string, change: (subtasks: Subtask[]) => Subtask[]) {
+    commit((tasks) => tasks.map((task) => task.id === id ? { ...task, subtasks: change(task.subtasks ?? []) } : task));
+  }
+
+  function saveTask(fields: TaskFields, id: string | undefined, action: SaveAction, status?: TaskStatus) {
     const timestamp = Date.now();
     const created = id ? null : newTask(fields, timestamp);
     const taskId = created?.id ?? id!;
     commit((tasks) => {
-      const next = created ? [created, ...tasks] : tasks.map((task) => task.id === taskId ? { ...task, ...fields } : task);
+      let next = created ? [created, ...tasks] : tasks.map((task) => task.id === taskId ? { ...task, ...fields } : task);
       if (action !== "save") return trackTask(next, taskId, action, timestamp);
-      const reassigned = tasks.find((task) => task.id === taskId);
-      return reassigned && isAgentTask(reassigned) && fields.execution === "personal" && reassigned.runningSince !== null
-        ? trackTask(next, taskId, "start", timestamp) : next;
+      if (status) next = setTaskStatus(next, taskId, status, timestamp);
+      // A running task handled by you pauses any other task you were timing (e.g. after reassigning it from an agent).
+      const saved = next.find((task) => task.id === taskId);
+      return saved && !isAgentTask(saved) && saved.runningSince !== null ? trackTask(next, taskId, "start", timestamp) : next;
     });
     setNow(timestamp);
     setOverlay(null);
@@ -330,7 +350,7 @@ export default function Workspace() {
                 <div className="dashboard-main">
                   <FocusCard task={active ?? lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
                   <ParallelTimeline tasks={tasks} now={now} compact edit={openTask} track={track} />
-                  <TaskList tasks={tasks} now={now} filter={filter} setFilter={setFilter} edit={openTask} track={track} add={addTask} remove={confirmRemoval} />
+                  <TaskList tasks={tasks} now={now} filter={filter} setFilter={setFilter} edit={openTask} track={track} add={addTask} remove={confirmRemoval} changeStatus={changeStatus} updateSubtasks={updateSubtasks} />
                 </div>
                 <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} />
               </div>
@@ -339,7 +359,7 @@ export default function Workspace() {
           {view === "tareas" && (
             <div className="tasks-workspace">
               <FocusCard task={active ?? lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
-              <TaskList tasks={tasks} now={now} filter={filter} setFilter={setFilter} edit={openTask} track={track} add={addTask} remove={confirmRemoval} />
+              <TaskList tasks={tasks} now={now} filter={filter} setFilter={setFilter} edit={openTask} track={track} add={addTask} remove={confirmRemoval} changeStatus={changeStatus} updateSubtasks={updateSubtasks} />
             </div>
           )}
           {view === "paralelo" && <ParallelTimeline tasks={tasks} now={now} edit={openTask} track={track} />}
@@ -349,7 +369,7 @@ export default function Workspace() {
 
       {overlay?.kind === "task" && (overlay.id === undefined || editTask) && (
         <TaskEditor key={editTask?.id ?? "new"} task={editTask} draft={overlay.draft} now={now} close={closeOverlay}
-          save={(fields, action) => saveTask(fields, editTask?.id, action)}
+          save={(fields, action, status) => saveTask(fields, editTask?.id, action, status)}
           remove={editTask ? () => removeTask(editTask.id) : undefined}
         />
       )}
@@ -453,10 +473,18 @@ function FocusCard({ task, nextTask, now, track, edit, add }: {
   );
 }
 
-function TaskList({ tasks, now, filter, setFilter, edit, track, add, remove }: {
+function TaskList({ tasks, now, filter, setFilter, edit, track, add, remove, changeStatus, updateSubtasks }: {
   tasks: Task[]; now: number; filter: Filter; setFilter: (filter: Filter) => void;
   edit: (id: string) => void; track: Track; add: () => void; remove: (id: string) => void;
+  changeStatus: (id: string, status: TaskStatus) => void;
+  updateSubtasks: (id: string, change: (subtasks: Subtask[]) => Subtask[]) => void;
 }) {
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const toggleExpanded = (id: string) => setExpanded((current) => {
+    const next = new Set(current);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
   const order = { running: 0, paused: 1, pending: 2, done: 3 };
   const visible = tasks.filter((task) => filter === "all" || (filter === "done" ? task.finishedAt !== null : task.finishedAt === null))
     .sort((a, b) => order[statusOf(a)] - order[statusOf(b)] || (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
@@ -481,26 +509,96 @@ function TaskList({ tasks, now, filter, setFilter, edit, track, add, remove }: {
             const Icon = categoryIcons[task.category];
             const status = statusOf(task);
             const overdue = task.goal !== null && (task.finishedAt ?? now) > task.goal;
+            const progress = subtaskProgress(task);
+            const open = expanded.has(task.id) && progress.total > 0;
+            const panelId = "subtasks-" + task.id;
             return (
-              <tr key={task.id}>
-                <td><button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong><small>{isAgentTask(task) ? "Agente de IA · " : ""}{categories[task.category]}</small></span></button></td>
-                <td className={"table-goal" + (overdue ? " overdue" : "")}><span><Clock3 size={14} aria-hidden="true" />{goalLabel(task.goal, now)}</span></td>
-                <td><span className={"task-status " + status}><i />{statusLabels[status]}</span></td>
-                <td>
-                  <div className="row-actions">
-                    {status !== "done" &&
-                      <button className={"icon-button row-track " + (status === "running" ? "running" : "")} title={status === "running" ? "Pausar tarea" : status === "paused" ? "Reanudar tarea" : "Iniciar tarea"} aria-label={(status === "running" ? "Pausar " : status === "paused" ? "Reanudar " : "Iniciar ") + task.title} onClick={() => track(task.id, status === "running" ? "pause" : "start")}>
-                        {status === "running" ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
-                      </button>}
-                    <button className="icon-button row-delete" title="Eliminar tarea" aria-label={"Eliminar " + task.title} onClick={() => remove(task.id)}><Trash2 size={16} /></button>
-                  </div>
-                </td>
-              </tr>
+              <Fragment key={task.id}>
+                <tr className={open ? "expanded" : undefined}>
+                  <td>
+                    <div className="task-cell">
+                      <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong><small>{isAgentTask(task) ? "Agente de IA · " : ""}{categories[task.category]}</small></span></button>
+                      {progress.total > 0 && (
+                        <button className={"subtask-toggle" + (progress.done === progress.total ? " complete" : "")} aria-expanded={open} aria-controls={open ? panelId : undefined}
+                          title={open ? "Ocultar subtareas" : "Ver subtareas"} aria-label={progress.done + " de " + progress.total + " subtareas completadas. " + (open ? "Ocultar" : "Ver") + " subtareas de " + task.title}
+                          onClick={() => toggleExpanded(task.id)}>
+                          <ListChecks size={13} aria-hidden="true" />{progress.done}/{progress.total}{open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                  <td className={"table-goal" + (overdue ? " overdue" : "")}><span><Clock3 size={14} aria-hidden="true" />{goalLabel(task.goal, now)}</span></td>
+                  <td><StatusSelect task={task} onChange={(next) => changeStatus(task.id, next)} /></td>
+                  <td>
+                    <div className="row-actions">
+                      {status !== "done" &&
+                        <button className={"icon-button row-track " + (status === "running" ? "running" : "")} title={status === "running" ? "Pausar tarea" : status === "paused" ? "Reanudar tarea" : "Iniciar tarea"} aria-label={(status === "running" ? "Pausar " : status === "paused" ? "Reanudar " : "Iniciar ") + task.title} onClick={() => track(task.id, status === "running" ? "pause" : "start")}>
+                          {status === "running" ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+                        </button>}
+                      <button className="icon-button row-edit" title="Editar tarea" aria-label={"Editar " + task.title} onClick={() => edit(task.id)}><Pencil size={15} /></button>
+                      <button className="icon-button row-delete" title="Eliminar tarea" aria-label={"Eliminar " + task.title} onClick={() => remove(task.id)}><Trash2 size={16} /></button>
+                    </div>
+                  </td>
+                </tr>
+                {open && (
+                  <tr className="subtask-row" id={panelId}>
+                    <td colSpan={4}><SubtaskChecklist task={task} update={(change) => updateSubtasks(task.id, change)} /></td>
+                  </tr>
+                )}
+              </Fragment>
             );
           })}</tbody>
         </table>
       )}
     </section>
+  );
+}
+
+function StatusSelect({ task, onChange }: { task: Task; onChange: (status: TaskStatus) => void }) {
+  const status = statusOf(task);
+  return (
+    <span className={"task-status status-select " + status}>
+      <i aria-hidden="true" />
+      <span aria-hidden="true">{statusLabels[status]}</span>
+      <ChevronDown size={12} aria-hidden="true" />
+      <select aria-label={"Estado de " + task.title} value={status} onChange={(event) => onChange(event.target.value as TaskStatus)}>
+        {(Object.keys(statusLabels) as TaskStatus[]).map((key) => <option key={key} value={key}>{statusLabels[key]}</option>)}
+      </select>
+    </span>
+  );
+}
+
+function SubtaskChecklist({ task, update }: { task: Task; update: (change: (subtasks: Subtask[]) => Subtask[]) => void }) {
+  const [title, setTitle] = useState("");
+  const subtasks = task.subtasks ?? [];
+  const full = subtasks.length >= SUBTASK_LIMIT;
+
+  function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!title.trim() || full) return;
+    update((list) => [...list, newSubtask(title)]);
+    setTitle("");
+  }
+
+  return (
+    <div className="subtask-panel">
+      <ul className="subtask-list">
+        {subtasks.map((subtask) => (
+          <li key={subtask.id}>
+            <label className={"subtask-check" + (subtask.done ? " done" : "")}>
+              <input type="checkbox" checked={subtask.done}
+                onChange={() => update((list) => list.map((item) => item.id === subtask.id ? { ...item, done: !item.done } : item))} />
+              <span>{subtask.title}</span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <form className="subtask-add" onSubmit={add}>
+        <input aria-label={"Nueva subtarea para " + task.title} placeholder={full ? "Límite de " + SUBTASK_LIMIT + " subtareas" : "Añadir subtarea"}
+          maxLength={SUBTASK_TITLE_LIMIT} value={title} disabled={full} onChange={(event) => setTitle(event.target.value)} />
+        <button className="icon-button" type="submit" aria-label="Añadir subtarea" title="Añadir subtarea" disabled={!title.trim() || full}><Plus size={16} /></button>
+      </form>
+    </div>
   );
 }
 
@@ -568,9 +666,13 @@ function DeleteConfirmation({ task, cancel, remove }: { task: Task; cancel: () =
 }
 
 function TaskEditor({ task, draft, now, close, save, remove }: {
-  task?: Task; draft?: TaskDraft; now: number; close: () => void; save: (fields: TaskFields, action: SaveAction) => void;
-  remove?: () => void;
+  task?: Task; draft?: TaskDraft; now: number; close: () => void;
+  save: (fields: TaskFields, action: SaveAction, status?: TaskStatus) => void; remove?: () => void;
 }) {
+  const initialStatus = task ? statusOf(task) : "pending";
+  const [status, setStatus] = useState<TaskStatus>(initialStatus);
+  const [subtasks, setSubtasks] = useState<Subtask[]>(task?.subtasks ?? []);
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
   const [title, setTitle] = useState(task?.title ?? draft?.title ?? "");
   const [description, setDescription] = useState(task?.description ?? draft?.description ?? "");
   const [category, setCategory] = useState<Category>(task?.category ?? "focus");
@@ -597,13 +699,40 @@ function TaskEditor({ task, draft, now, close, save, remove }: {
       return;
     }
     const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
-    save({ title: title.trim(), description: description.trim(), category, goal, effort: effort ? Number(effort) : null, recurring, execution, plannedStart }, action === "start" || action === "finish" ? action : "save");
+    // A subtask typed but not yet added is kept; blank ones are dropped.
+    const pending = newSubtaskTitle.trim() && subtasks.length < SUBTASK_LIMIT ? [newSubtask(newSubtaskTitle)] : [];
+    const cleaned = [...subtasks, ...pending].map((item) => ({ ...item, title: item.title.trim() })).filter((item) => item.title);
+    save(
+      { title: title.trim(), description: description.trim(), category, goal, effort: effort ? Number(effort) : null, recurring, execution, plannedStart, subtasks: cleaned },
+      action === "start" || action === "finish" ? action : "save",
+      status !== initialStatus ? status : undefined,
+    );
   }
+
+  function addSubtask() {
+    if (!newSubtaskTitle.trim() || subtasks.length >= SUBTASK_LIMIT) return;
+    setSubtasks((list) => [...list, newSubtask(newSubtaskTitle)]);
+    setNewSubtaskTitle("");
+  }
+
+  const updateSubtask = (id: string, change: Partial<Subtask>) =>
+    setSubtasks((list) => list.map((item) => item.id === id ? { ...item, ...change } : item));
+  // Enter inside a subtask field must not submit the whole task form.
+  const keepFormOpen = (event: KeyboardEvent<HTMLInputElement>, onEnter?: () => void) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    onEnter?.();
+  };
 
   return (
     <Dialog title={task ? "Editar tarea" : "Nueva tarea"} close={close}>
       <form className="task-form" onSubmit={onSubmit}>
         <label>Nombre de la tarea<input autoFocus required maxLength={100} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Ej. Preparar el informe de la semana" /></label>
+        {task && (
+          <label>Estado<span className="select-wrap"><select value={status} onChange={(event) => setStatus(event.target.value as TaskStatus)}>
+            {(Object.keys(statusLabels) as TaskStatus[]).map((key) => <option value={key} key={key}>{statusLabels[key]}</option>)}
+          </select><ChevronDown aria-hidden="true" size={14} /></span></label>
+        )}
         <fieldset className="execution-field">
           <legend>Quién la hará</legend>
           <div>
@@ -612,6 +741,28 @@ function TaskEditor({ task, draft, now, close, save, remove }: {
           </div>
         </fieldset>
         <label>Descripción <span className="optional">(opcional)</span><textarea rows={2} maxLength={1200} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="¿Qué necesitas hacer?" /></label>
+        <fieldset className="subtask-editor">
+          <legend>Subtareas <span className="optional">{subtasks.length ? "(" + subtasks.filter((item) => item.done).length + "/" + subtasks.length + ")" : "(opcional)"}</span></legend>
+          {subtasks.length > 0 && (
+            <ul>
+              {subtasks.map((subtask, index) => (
+                <li className="subtask-edit-row" key={subtask.id}>
+                  <input type="checkbox" checked={subtask.done} aria-label={"Completada: " + (subtask.title || "subtarea " + (index + 1))} onChange={(event) => updateSubtask(subtask.id, { done: event.target.checked })} />
+                  <input className={subtask.done ? "done" : undefined} aria-label={"Subtarea " + (index + 1)} maxLength={SUBTASK_TITLE_LIMIT} value={subtask.title}
+                    onChange={(event) => updateSubtask(subtask.id, { title: event.target.value })} onKeyDown={(event) => keepFormOpen(event)} />
+                  <button type="button" className="icon-button subtask-remove" title="Quitar subtarea" aria-label={"Quitar " + (subtask.title || "subtarea " + (index + 1))}
+                    onClick={() => setSubtasks((list) => list.filter((item) => item.id !== subtask.id))}><X size={16} /></button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="subtask-edit-row subtask-new">
+            <input aria-label="Nueva subtarea" placeholder={subtasks.length >= SUBTASK_LIMIT ? "Límite de " + SUBTASK_LIMIT + " subtareas" : "Añadir un paso y pulsar Enter"}
+              maxLength={SUBTASK_TITLE_LIMIT} value={newSubtaskTitle} disabled={subtasks.length >= SUBTASK_LIMIT}
+              onChange={(event) => setNewSubtaskTitle(event.target.value)} onKeyDown={(event) => keepFormOpen(event, addSubtask)} />
+            <button type="button" className="button secondary" onClick={addSubtask} disabled={!newSubtaskTitle.trim() || subtasks.length >= SUBTASK_LIMIT}><Plus size={15} />Añadir</button>
+          </div>
+        </fieldset>
         <div className="form-grid">
           <label>Categoría<span className="select-wrap"><select value={category} onChange={(event) => setCategory(event.target.value as Category)}>{Object.entries(categories).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select><ChevronDown aria-hidden="true" size={14} /></span></label>
           <label>Tiempo previsto <span className="optional">(min)</span><input type="number" min="1" max="10080" value={effort} onChange={(event) => setEffort(event.target.value)} placeholder="Ej. 45" /></label>

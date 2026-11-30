@@ -14,6 +14,22 @@ function optionalTimestamp(value) {
   return value === null || timestamp(value);
 }
 
+const subtaskIdPattern = /^[A-Za-z0-9-]{1,64}$/;
+
+function subtasksFrom(value) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 50) return null;
+  const ids = new Set();
+  const subtasks = [];
+  for (const item of value) {
+    if (!item || typeof item.id !== "string" || !subtaskIdPattern.test(item.id) || ids.has(item.id) ||
+        typeof item.title !== "string" || !item.title.trim() || item.title.length > 200 || typeof item.done !== "boolean") return null;
+    ids.add(item.id);
+    subtasks.push({ id: item.id, title: item.title, done: item.done });
+  }
+  return subtasks;
+}
+
 function taskFrom(input, id) {
   if (!input || input.id !== id || typeof input.title !== "string" ||
       !input.title.trim() || input.title.length > 100 || !allowedCategories.has(input.category) ||
@@ -29,11 +45,13 @@ function taskFrom(input, id) {
   if ((execution !== undefined && execution !== "personal" && execution !== "agent") ||
       (plannedStart !== undefined && !optionalTimestamp(plannedStart)) ||
       (plannedStart != null && input.goal !== null && plannedStart >= input.goal)) return null;
+  const subtasks = subtasksFrom(input.subtasks);
+  if (subtasks === null) return null;
 
   return {
     id, title: input.title, description: input.description, category: input.category,
     goal: input.goal, effort: input.effort, recurring: input.recurring,
-    execution, plannedStart,
+    execution, plannedStart, subtasks,
     createdAt: input.createdAt, startedAt: input.startedAt, finishedAt: input.finishedAt,
     runningSince: input.runningSince, sessions: input.sessions.map(({ start, end }) => ({ start, end })),
   };
@@ -66,7 +84,8 @@ function merge(records, changes) {
       const execution = task.execution ?? previous?.task?.execution ?? "personal";
       const start = task.plannedStart === undefined ? previous?.task?.plannedStart ?? null : task.plannedStart;
       const plannedStart = start !== null && task.goal !== null && start >= task.goal ? null : start;
-      next[id] = { changedAt, task: { ...task, execution, plannedStart } };
+      const subtasks = task.subtasks ?? previous?.task?.subtasks ?? [];
+      next[id] = { changedAt, task: { ...task, execution, plannedStart, subtasks } };
     }
   }
 
