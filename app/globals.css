@@ -304,6 +304,7 @@ h1, h2, h3, p { margin: 0; }
   .metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 @media (max-width: 560px) {
+  .form-grid.status-grid { grid-template-columns: minmax(0, 1fr); }
   .page-heading { flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
   .page-heading p { margin-top: 5px; font-size: .875rem; }
   .new-task { min-height: 38px; }

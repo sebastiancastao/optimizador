@@ -200,19 +200,45 @@ export function statusHistory(task: Task): StatusChange[] {
   return task.statusLog?.length ? task.statusLog : derivedStatusLog(task);
 }
 
-// Appends a log entry to every task whose status differs between two snapshots.
+// Appends a log entry to every task whose status differs between two snapshots, and moves the
+// "done" entry when only the finish time of a finished task was edited.
 // Tasks whose status did not change keep their object identity, so they are not re-synced.
 export function recordStatusChanges(previous: Task[], next: Task[], now: number): Task[] {
   const before = new Map(previous.map((task) => [task.id, task]));
   return next.map((task) => {
     const old = before.get(task.id);
     const status = statusOf(task);
-    if (old && statusOf(old) === status) return task;
+    const refinished = old !== undefined && statusOf(old) === "done" && status === "done" && old.finishedAt !== task.finishedAt;
+    if (old && statusOf(old) === status && !refinished) return task;
     const at = status === "running" ? task.runningSince ?? now : status === "done" ? task.finishedAt ?? now : now;
-    const base = old ? statusHistory(old) : [{ status: "pending" as const, at: task.createdAt }];
+    let base = old ? statusHistory(old) : [{ status: "pending" as const, at: task.createdAt }];
+    if (refinished && base.at(-1)?.status === "done") base = base.slice(0, -1);
+    // A finish time set in the past drops the history entries that came after it.
+    if (status === "done") base = base.filter((entry) => entry.at <= at);
     const log = status === base.at(-1)?.status ? base : [...base, { status, at }];
     return { ...task, statusLog: log.slice(-STATUS_LOG_LIMIT) };
   });
+}
+
+// Changes when a finished task was completed. Time logged after the new finish time is discarded,
+// and the start and creation times are moved back if they were later than it.
+export function setFinishTime(tasks: Task[], id: string, finishedAt: number) {
+  return tasks.map((task) => {
+    if (task.id !== id || task.finishedAt === null || task.finishedAt === finishedAt) return task;
+    const sessions = task.sessions
+      .filter(({ start }) => start < finishedAt)
+      .map(({ start, end }) => ({ start, end: Math.min(end, finishedAt) }));
+    return {
+      ...task, sessions, finishedAt, runningSince: null,
+      startedAt: task.startedAt === null ? null : Math.min(task.startedAt, finishedAt),
+      createdAt: Math.min(task.createdAt, finishedAt),
+    };
+  });
+}
+
+// Minutes of logged time that setFinishTime would discard.
+export function timeAfter(task: Task, finishedAt: number) {
+  return Math.round(task.sessions.reduce((total, { start, end }) => total + Math.max(0, end - Math.max(start, finishedAt)), 0) / 60_000);
 }
 
 // Moves a task to any status, including reopening a finished one. Logged time is always kept.

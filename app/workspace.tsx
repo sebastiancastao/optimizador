@@ -14,13 +14,15 @@ import ParallelTimeline from "./parallel-timeline";
 import {
   agentPrompt, categories, type Category, clockTime, dayKey, durationLabel, elapsed,
   type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
-  opportunitiesFor, recordStatusChanges, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
-  subtaskProgress, type Task, type TaskFields, type TaskStatus, timerLabel, trackTask, type WorkspaceData,
+  opportunitiesFor, recordStatusChanges, setFinishTime, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
+  subtaskProgress, type Task, type TaskFields, type TaskStatus, timeAfter, timerLabel, trackTask, type WorkspaceData,
 } from "./tasks";
 
 const initialTime = Date.UTC(2026, 10, 25, 15);
 const emptyWorkspace: WorkspaceData = { version: 1, tasks: [] };
 const minute = 60_000;
+/** Value for a datetime-local input, in Bogotá time. */
+const localInput = (timestamp: number) => dayKey(timestamp) + "T" + clockTime(timestamp);
 const navigation = [
   { id: "resumen", label: "Resumen", icon: LayoutGrid },
   { id: "tareas", label: "Mis tareas", icon: ListChecks },
@@ -250,7 +252,7 @@ export default function Workspace() {
     commit((tasks) => tasks.map((task) => task.id === id ? { ...task, subtasks: change(task.subtasks ?? []) } : task));
   }
 
-  function saveTask(fields: TaskFields, id: string | undefined, action: SaveAction, status?: TaskStatus) {
+  function saveTask(fields: TaskFields, id: string | undefined, action: SaveAction, status?: TaskStatus, finishedAt?: number) {
     const timestamp = Date.now();
     const created = id ? null : newTask(fields, timestamp);
     const taskId = created?.id ?? id!;
@@ -258,6 +260,7 @@ export default function Workspace() {
       let next = created ? [created, ...tasks] : tasks.map((task) => task.id === taskId ? { ...task, ...fields } : task);
       if (action !== "save") return trackTask(next, taskId, action, timestamp);
       if (status) next = setTaskStatus(next, taskId, status, timestamp);
+      if (finishedAt !== undefined) next = setFinishTime(next, taskId, finishedAt);
       // A running task handled by you pauses any other task you were timing (e.g. after reassigning it from an agent).
       const saved = next.find((task) => task.id === taskId);
       return saved && !isAgentTask(saved) && saved.runningSince !== null ? trackTask(next, taskId, "start", timestamp) : next;
@@ -373,7 +376,7 @@ export default function Workspace() {
 
       {overlay?.kind === "task" && (overlay.id === undefined || editTask) && (
         <TaskEditor key={editTask?.id ?? "new"} task={editTask} draft={overlay.draft} now={now} close={closeOverlay}
-          save={(fields, action, status) => saveTask(fields, editTask?.id, action, status)}
+          save={(fields, action, status, finishedAt) => saveTask(fields, editTask?.id, action, status, finishedAt)}
           remove={editTask ? () => removeTask(editTask.id) : undefined}
         />
       )}
@@ -671,17 +674,21 @@ function DeleteConfirmation({ task, cancel, remove }: { task: Task; cancel: () =
 
 function TaskEditor({ task, draft, now, close, save, remove }: {
   task?: Task; draft?: TaskDraft; now: number; close: () => void;
-  save: (fields: TaskFields, action: SaveAction, status?: TaskStatus) => void; remove?: () => void;
+  save: (fields: TaskFields, action: SaveAction, status?: TaskStatus, finishedAt?: number) => void; remove?: () => void;
 }) {
   const initialStatus = task ? statusOf(task) : "pending";
   const [status, setStatus] = useState<TaskStatus>(initialStatus);
+  const [finish, setFinish] = useState(task?.finishedAt != null ? localInput(task.finishedAt) : "");
+  const [finishEdited, setFinishEdited] = useState(false);
+  const finishAt = finish ? fromLocalTime(...(finish.split("T") as [string, string])) : NaN;
+  const discarded = task && status === "done" && finishEdited && Number.isFinite(finishAt) ? timeAfter(task, finishAt) : 0;
   const [subtasks, setSubtasks] = useState<Subtask[]>(task?.subtasks ?? []);
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
   const [title, setTitle] = useState(task?.title ?? draft?.title ?? "");
   const [description, setDescription] = useState(task?.description ?? draft?.description ?? "");
   const [category, setCategory] = useState<Category>(task?.category ?? "focus");
   const [execution, setExecution] = useState<Execution>(task?.execution ?? "personal");
-  const [schedule, setSchedule] = useState(task?.plannedStart != null ? dayKey(task.plannedStart) + "T" + clockTime(task.plannedStart) : "");
+  const [schedule, setSchedule] = useState(task?.plannedStart != null ? localInput(task.plannedStart) : "");
   const [time, setTime] = useState(task?.goal != null ? clockTime(task.goal) : "");
   const [date, setDate] = useState(task?.goal != null ? dayKey(task.goal) : dayKey(now));
   const [effort, setEffort] = useState(task?.effort?.toString() ?? "");
@@ -702,6 +709,11 @@ function TaskEditor({ task, draft, now, close, save, remove }: {
       setError("El inicio previsto debe ser una fecha válida y anterior a la hora meta.");
       return;
     }
+    const editFinish = status === "done" && finishEdited;
+    if (editFinish && (!Number.isFinite(finishAt) || finishAt > Date.now())) {
+      setError(Number.isFinite(finishAt) ? "La hora de terminación no puede estar en el futuro." : "Elige una fecha válida para la hora de terminación.");
+      return;
+    }
     const action = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
     // A subtask typed but not yet added is kept; blank ones are dropped.
     const pending = newSubtaskTitle.trim() && subtasks.length < SUBTASK_LIMIT ? [newSubtask(newSubtaskTitle)] : [];
@@ -710,7 +722,14 @@ function TaskEditor({ task, draft, now, close, save, remove }: {
       { title: title.trim(), description: description.trim(), category, goal, effort: effort ? Number(effort) : null, recurring, execution, plannedStart, subtasks: cleaned },
       action === "start" || action === "finish" ? action : "save",
       status !== initialStatus ? status : undefined,
+      editFinish ? finishAt : undefined,
     );
+  }
+
+  function changeStatus(next: TaskStatus) {
+    setStatus(next);
+    // Finishing from the editor defaults to now; the time can then be moved back.
+    if (next === "done" && !finish) setFinish(localInput(Date.now()));
   }
 
   function addSubtask() {
@@ -733,10 +752,17 @@ function TaskEditor({ task, draft, now, close, save, remove }: {
       <form className="task-form" onSubmit={onSubmit}>
         <label>Nombre de la tarea<input autoFocus required maxLength={100} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Ej. Preparar el informe de la semana" /></label>
         {task && (
-          <label>Estado<span className="select-wrap"><select value={status} onChange={(event) => setStatus(event.target.value as TaskStatus)}>
-            {(Object.keys(statusLabels) as TaskStatus[]).map((key) => <option value={key} key={key}>{statusLabels[key]}</option>)}
-          </select><ChevronDown aria-hidden="true" size={14} /></span></label>
+          <div className={status === "done" ? "form-grid status-grid" : undefined}>
+            <label>Estado<span className="select-wrap"><select value={status} onChange={(event) => changeStatus(event.target.value as TaskStatus)}>
+              {(Object.keys(statusLabels) as TaskStatus[]).map((key) => <option value={key} key={key}>{statusLabels[key]}</option>)}
+            </select><ChevronDown aria-hidden="true" size={14} /></span></label>
+            {status === "done" && (
+              <label>Hora de terminación<input type="datetime-local" required value={finish} max={localInput(now)}
+                onChange={(event) => { setFinish(event.target.value); setFinishEdited(true); }} /></label>
+            )}
+          </div>
         )}
+        {discarded > 0 && <div className="form-hint">Se descartarán {durationLabel(discarded)} registrados después de esa hora.</div>}
         <fieldset className="execution-field">
           <legend>Quién la hará</legend>
           <div>
@@ -792,7 +818,7 @@ function TaskEditor({ task, draft, now, close, save, remove }: {
           <div className="dialog-footer editor-footer">
             {remove && <button type="button" className="button delete-task" onClick={() => setConfirmDelete(true)}><Trash2 size={17} />Eliminar tarea</button>}
             <button type="submit" className="button primary">{task ? "Guardar cambios" : "Guardar tarea"}</button>
-            {task?.finishedAt === null && <button type="submit" value="finish" className="button secondary">Guardar y terminar</button>}
+            {task?.finishedAt === null && status !== "done" && <button type="submit" value="finish" className="button secondary">Guardar y terminar</button>}
             {!task && <button type="submit" value="start" className="button secondary"><Play size={15} />Guardar e iniciar</button>}
           </div>
         )}
