@@ -1,4 +1,6 @@
-import { type CloudChange, type CloudState, isAgentTask, isExampleTask, type Task, type WorkspaceData, trackTask } from "./tasks";
+import {
+  type CloudChange, type CloudState, isAgentTask, isExampleTask, settingsFrom, type Task, type WorkspaceData, type WorkspaceSettings, trackTask,
+} from "./tasks";
 
 export type CloudStatus = "local" | "saved" | "pending";
 
@@ -20,7 +22,15 @@ export function queueChanges(current: WorkspaceData, tasks: Task[]): CloudState 
     if (!isExampleTask(task)) pending.set(task.id, newChange(task.id, null, timestamp));
   }
   if (!current.cloud && !pending.size) return undefined;
-  return { initialized: current.cloud?.initialized ?? false, pending: [...pending.values()], revision: current.cloud?.revision };
+  return { ...current.cloud, initialized: current.cloud?.initialized ?? false, pending: [...pending.values()], revision: current.cloud?.revision };
+}
+
+/** Saves new settings locally and marks them for upload. */
+export function changeSettings(current: WorkspaceData, settings: WorkspaceSettings): WorkspaceData {
+  return {
+    ...current, settings,
+    cloud: { initialized: current.cloud?.initialized ?? false, pending: current.cloud?.pending ?? [], revision: current.cloud?.revision, settingsPending: true },
+  };
 }
 
 export function nextUpload(data: WorkspaceData): CloudChange[] {
@@ -35,11 +45,21 @@ export function nextUpload(data: WorkspaceData): CloudChange[] {
   return [...pending.values()];
 }
 
-export function acceptUpload(latest: WorkspaceData, cloudTasks: Task[], uploaded: CloudChange[], revision?: number): WorkspaceData {
+/**
+ * remoteSettings is undefined when the server cannot store settings yet; then local settings stay pending.
+ * sentSettings is the version this sync uploaded, if any: a newer local edit made meanwhile stays pending.
+ */
+export function acceptUpload(
+  latest: WorkspaceData, cloudTasks: Task[], uploaded: CloudChange[], revision?: number,
+  remoteSettings?: WorkspaceSettings | null, sentSettings?: number,
+): WorkspaceData {
   const confirmed = new Set(uploaded.map((change) => change.token));
   const pending = latest.cloud?.pending.filter((change) => !confirmed.has(change.token)) ?? [];
+  const settingsPending = Boolean(latest.cloud?.settingsPending) &&
+    (remoteSettings === undefined || sentSettings === undefined || latest.settings?.changedAt !== sentSettings);
+  const settings = settingsPending || !remoteSettings ? latest.settings : remoteSettings;
   if (revision !== undefined && revision < (latest.cloud?.revision ?? 0)) {
-    return { ...latest, cloud: { initialized: true, pending, revision: latest.cloud?.revision } };
+    return { ...latest, cloud: { initialized: true, pending, revision: latest.cloud?.revision, settingsPending } };
   }
   const tasks = new Map(cloudTasks.filter((task) => !isExampleTask(task)).map((task) => [task.id, task]));
   for (const change of pending) {
@@ -52,25 +72,30 @@ export function acceptUpload(latest: WorkspaceData, cloudTasks: Task[], uploaded
   return {
     version: 1,
     tasks: active ? trackTask(remote, active.id, "start", active.runningSince!) : remote,
-    cloud: { initialized: true, pending, revision: revision ?? latest.cloud?.revision },
+    cloud: { initialized: true, pending, revision: revision ?? latest.cloud?.revision, settingsPending },
+    ...(settings ? { settings } : {}),
   };
 }
 
 export async function syncWorkspace(data: WorkspaceData, signal: AbortSignal) {
   const changes = nextUpload(data);
+  const settings = data.cloud?.settingsPending ? data.settings : undefined;
+  const upload = changes.length > 0 || settings !== undefined;
   const response = await fetch("/api/workspace", {
-    method: changes.length ? "PATCH" : "GET",
+    method: upload ? "PATCH" : "GET",
     credentials: "same-origin",
     cache: "no-store",
-    ...(changes.length ? {
+    ...(upload ? {
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ changes: changes.map(({ id, task, changedAt }) => ({ id, task, changedAt })) }),
+      body: JSON.stringify({ changes: changes.map(({ id, task, changedAt }) => ({ id, task, changedAt })), settings }),
     } : {}),
     signal,
   });
   if (response.status === 404 || response.status === 401) return { status: "local" } as const;
   if (!response.ok) return { status: "pending" } as const;
-  const result = await response.json() as { tasks?: Task[]; revision?: number };
+  const result = await response.json() as { tasks?: Task[]; revision?: number; settings?: unknown };
   if (!Array.isArray(result.tasks)) return { status: "pending" } as const;
-  return { status: "saved", tasks: result.tasks, changes, revision: result.revision } as const;
+  // undefined: the server cannot store settings. null: nothing stored yet.
+  const remoteSettings = "settings" in result ? settingsFrom(result.settings) ?? null : undefined;
+  return { status: "saved", tasks: result.tasks, changes, revision: result.revision, settings: remoteSettings, sentSettings: settings?.changedAt } as const;
 }

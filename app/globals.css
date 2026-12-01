@@ -77,6 +77,9 @@ h1, h2, h3, p { margin: 0; }
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 2.03fr) minmax(286px, 1fr); align-items: start; gap: 20px; }
 .dashboard-main, .tasks-workspace { min-width: 0; display: grid; gap: 20px; }
 .tasks-workspace { max-width: 980px; }
+.focus-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+.focus-pair .focus-card h2 { font-size: clamp(1.1rem, 1.6vw, 1.34rem); }
+.focus-pair .timer { font-size: clamp(1.5rem, 2.3vw, 2rem); }
 .focus-card { position: relative; z-index: 0; overflow: hidden; padding: 21px 23px 23px; background: radial-gradient(ellipse at 100% 0%, #3a3886 0, #27275f 37%, #171a39 82%); color: #fff; border: 1px solid #24264d; border-radius: 14px; box-shadow: 0 6px 14px #27264b1f; }
 .focus-decoration { position: absolute; width: 310px; height: 310px; right: -28px; top: -110px; z-index: -1; pointer-events: none; }
 .focus-decoration i { position: absolute; inset: 20px; border: 1px solid #a7a2ff2b; border-radius: 50%; }

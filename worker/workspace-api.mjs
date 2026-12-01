@@ -1,5 +1,7 @@
 const bodyLimit = 2_000_000;
 const taskIdPattern = /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d+-[a-z0-9]+)$/;
+// Must match RUNNING_LIMIT in app/tasks.ts.
+const runningLimit = 2;
 const allowedCategories = new Set(["focus", "admin", "meetings", "planning", "personal"]);
 
 function json(value, status = 200) {
@@ -55,7 +57,9 @@ function taskFrom(input, id) {
       input.example || (input.finishedAt !== null && input.runningSince !== null)) return null;
 
   const { execution, plannedStart } = input;
-  if ((execution !== undefined && execution !== "personal" && execution !== "agent") ||
+  const client = typeof input.client === "string" ? input.client.trim() || null : input.client;
+  if ((client !== undefined && client !== null && (typeof client !== "string" || client.length > 60)) ||
+      (execution !== undefined && execution !== "personal" && execution !== "agent") ||
       (plannedStart !== undefined && !optionalTimestamp(plannedStart)) ||
       (plannedStart != null && input.goal !== null && plannedStart >= input.goal)) return null;
   const subtasks = subtasksFrom(input.subtasks);
@@ -64,7 +68,7 @@ function taskFrom(input, id) {
   if (statusLog === null) return null;
 
   return {
-    id, title: input.title, description: input.description, category: input.category,
+    id, title: input.title, client, description: input.description, category: input.category,
     goal: input.goal, effort: input.effort, recurring: input.recurring,
     execution, plannedStart, subtasks, statusLog,
     createdAt: input.createdAt, startedAt: input.startedAt, finishedAt: input.finishedAt,
@@ -72,10 +76,31 @@ function taskFrom(input, id) {
   };
 }
 
-function parseChanges(body) {
-  if (!Array.isArray(body?.changes) || !body.changes.length) return null;
+const clientKeyPattern = /^\S(?:.{0,58}\S)?$/u;
+
+function settingsFrom(input) {
+  if (!input || typeof input !== "object" || !timestamp(input.changedAt)) return null;
+  const targets = input.clientTargets;
+  if (!targets || typeof targets !== "object" || Array.isArray(targets)) return null;
+  // Entries that break the rules are dropped rather than failing the whole sync, which also carries tasks.
+  const entries = Object.entries(targets).filter(([key, weight]) =>
+    clientKeyPattern.test(key) && key === key.toLocaleLowerCase("es") &&
+    typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100);
+  return { clientTargets: Object.fromEntries(entries.slice(0, 200)), changedAt: input.changedAt };
+}
+
+function parseBody(body) {
+  const settings = body?.settings === undefined ? undefined : settingsFrom(body.settings);
+  if (settings === null) return null;
+  const changes = body?.changes === undefined ? [] : parseChanges(body.changes);
+  if (!changes || (!changes.length && !settings)) return null;
+  return { changes, settings };
+}
+
+function parseChanges(list) {
+  if (!Array.isArray(list)) return null;
   const parsed = [];
-  for (const item of body.changes) {
+  for (const item of list) {
     if (!item || typeof item.id !== "string" || !taskIdPattern.test(item.id) || !timestamp(item.changedAt)) return null;
     const task = item.task === null ? null : taskFrom(item.task, item.id);
     if (item.task !== null && !task) return null;
@@ -101,15 +126,18 @@ function merge(records, changes) {
       const plannedStart = start !== null && task.goal !== null && start >= task.goal ? null : start;
       const subtasks = task.subtasks ?? previous?.task?.subtasks ?? [];
       const statusLog = task.statusLog ?? previous?.task?.statusLog;
-      next[id] = { changedAt, task: { ...task, execution, plannedStart, subtasks, ...(statusLog ? { statusLog } : {}) } };
+      // Clients that predate the client field send none; keep what was stored. null clears it.
+      const client = task.client === undefined ? previous?.task?.client ?? null : task.client;
+      next[id] = { changedAt, task: { ...task, client, execution, plannedStart, subtasks, ...(statusLog ? { statusLog } : {}) } };
     }
   }
 
+  // Up to runningLimit of your own tasks may run at once; older ones are paused when a newer one started.
   const running = activeTasksOnly(next).filter((task) => task.runningSince !== null && task.execution !== "agent")
-    .sort((a, b) => b.runningSince - a.runningSince || a.id.localeCompare(b.id));
-  if (running.length > 1) {
-    const [active, ...paused] = running;
-    for (const task of paused) {
+    .sort((a, b) => b.runningSince - a.runningSince || b.id.localeCompare(a.id));
+  if (running.length > runningLimit) {
+    const active = running[0];
+    for (const task of running.slice(runningLimit)) {
       const entry = next[task.id];
       next[task.id] = {
         changedAt: Math.max(entry.changedAt, next[active.id].changedAt),
@@ -123,11 +151,16 @@ function merge(records, changes) {
   return next;
 }
 
+function storedSettings(value) {
+  return value && typeof value === "object" && value.clientTargets ? settingsFrom(value) : null;
+}
+
 function createDatabase(env) {
   const url = new URL(env.SUPABASE_URL);
   if (url.protocol !== "https:" || !url.hostname.endsWith(".supabase.co")) throw new Error("Invalid Supabase origin");
   const table = new URL("/rest/v1/pulso_workspaces", url);
   const baseHeaders = { apikey: env.SUPABASE_SECRET_KEY, accept: "application/json" };
+  let settingsColumn = true;
 
   async function request(method, filters, body, prefer) {
     const endpoint = new URL(table);
@@ -143,17 +176,32 @@ function createDatabase(env) {
       const code = (await response.json().catch(() => null))?.code;
       if (method === "POST" && code === "23505") return [];
       if (code === "PGRST205" || code === "42P01") return null;
-      throw new Error("Supabase request returned " + response.status);
+      throw Object.assign(new Error("Supabase request returned " + response.status), { code });
     }
     return response.json();
   }
 
   return {
-    load: (owner) => request("GET", { owner_id: "eq." + owner, select: "revision,tasks", limit: "1" }),
-    save: (owner, previous, tasks) => previous
-      ? request("PATCH", { owner_id: "eq." + owner, revision: "eq." + previous.revision, select: "revision" },
-        { revision: previous.revision + 1, tasks, updated_at: new Date().toISOString() }, "return=representation")
-      : request("POST", { select: "revision" }, { owner_id: owner, tasks }, "return=representation"),
+    // Without the settings migration the column is missing (42703); tasks still sync and settings are left out.
+    async load(owner) {
+      if (settingsColumn) {
+        try {
+          return await request("GET", { owner_id: "eq." + owner, select: "revision,tasks,settings", limit: "1" });
+        } catch (error) {
+          if (error.code !== "42703") throw error;
+          settingsColumn = false;
+        }
+      }
+      return request("GET", { owner_id: "eq." + owner, select: "revision,tasks", limit: "1" });
+    },
+    get supportsSettings() { return settingsColumn; },
+    save: (owner, previous, tasks, settings) => {
+      const extra = settings && settingsColumn ? { settings } : {};
+      return previous
+        ? request("PATCH", { owner_id: "eq." + owner, revision: "eq." + previous.revision, select: "revision" },
+          { revision: previous.revision + 1, tasks, ...extra, updated_at: new Date().toISOString() }, "return=representation")
+        : request("POST", { select: "revision" }, { owner_id: owner, tasks, ...extra }, "return=representation");
+    },
   };
 }
 
@@ -163,7 +211,7 @@ async function readChanges(request) {
   const body = await request.text();
   if (body.length > bodyLimit) return null;
   try {
-    return parseChanges(JSON.parse(body));
+    return parseBody(JSON.parse(body));
   } catch {
     return null;
   }
@@ -179,24 +227,30 @@ export async function workspaceApi(request, env) {
 
   try {
     const db = createDatabase(env);
+    // "settings" is only in the response when the database can store it, so clients know whether to retry.
+    const reply = (tasks, revision, settings) => json({
+      tasks: activeTasksOnly(tasks), revision,
+      ...(db.supportsSettings ? { settings: storedSettings(settings) } : {}),
+    });
     if (request.method === "GET") {
       const rows = await db.load(owner);
-      return rows === null ? json({ error: "migration_required" }, 503) : json({
-        tasks: activeTasksOnly(rows[0]?.tasks ?? {}),
-        revision: rows[0]?.revision ?? 0,
-      });
+      return rows === null ? json({ error: "migration_required" }, 503) : reply(rows[0]?.tasks ?? {}, rows[0]?.revision ?? 0, rows[0]?.settings);
     }
 
-    const changes = await readChanges(request);
-    if (!changes) return json({ error: "invalid_changes" }, 400);
+    const body = await readChanges(request);
+    if (!body) return json({ error: "invalid_changes" }, 400);
     for (let retry = 0; retry < 4; retry++) {
       const rows = await db.load(owner);
       if (rows === null) return json({ error: "migration_required" }, 503);
       const previous = rows[0];
-      const records = merge(previous?.tasks ?? {}, changes);
-      const saved = await db.save(owner, previous, records);
+      const current = storedSettings(previous?.settings);
+      // The most recent edit wins, as for tasks.
+      const settings = body.settings && db.supportsSettings && body.settings.changedAt >= (current?.changedAt ?? 0) ? body.settings : undefined;
+      if (!body.changes.length && !settings) return reply(previous?.tasks ?? {}, previous?.revision ?? 0, current);
+      const records = merge(previous?.tasks ?? {}, body.changes);
+      const saved = await db.save(owner, previous, records, settings);
       if (saved === null) return json({ error: "migration_required" }, 503);
-      if (saved.length > 0) return json({ tasks: activeTasksOnly(records), revision: saved[0].revision });
+      if (saved.length > 0) return reply(records, saved[0].revision, settings ?? current);
     }
     return json({ error: "workspace_conflict" }, 409);
   } catch {

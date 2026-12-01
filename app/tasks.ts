@@ -18,9 +18,12 @@ export const SUBTASK_LIMIT = 50;
 export const SUBTASK_TITLE_LIMIT = 200;
 export type StatusChange = { status: TaskStatus; at: number };
 export const STATUS_LOG_LIMIT = 100;
+export const CLIENT_NAME_LIMIT = 60;
 export type Task = {
   id: string;
   title: string;
+  /** Who the task is for. null or missing means it has no client. */
+  client?: string | null;
   category: Category;
   description: string;
   goal: number | null;
@@ -38,10 +41,25 @@ export type Task = {
   example?: true;
 };
 
-export type TaskFields = Pick<Task, "title" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart" | "subtasks">;
+export type TaskFields = Pick<Task, "title" | "client" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart" | "subtasks">;
 export type CloudChange = { id: string; task: Task | null; changedAt: number; token: string };
-export type CloudState = { initialized: boolean; pending: CloudChange[]; revision?: number };
-export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState };
+/** Weights per client (keyed by the lower-case name). A client without a weight shares equally; 0 leaves it out of the balance. */
+export type ClientTargets = Record<string, number>;
+export type WorkspaceSettings = { clientTargets: ClientTargets; changedAt: number };
+/** settingsPending: the settings changed here and the cloud has not confirmed them yet. */
+export type CloudState = { initialized: boolean; pending: CloudChange[]; revision?: number; settingsPending?: boolean };
+export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState; settings?: WorkspaceSettings };
+
+export function settingsFrom(value: unknown): WorkspaceSettings | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { clientTargets, changedAt } = value as Partial<WorkspaceSettings>;
+  if (typeof changedAt !== "number" || !clientTargets || typeof clientTargets !== "object" || Array.isArray(clientTargets)) return undefined;
+  return {
+    changedAt,
+    clientTargets: Object.fromEntries(Object.entries(clientTargets)
+      .filter(([, weight]) => typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100)),
+  };
+}
 export type TaskStatus = "running" | "paused" | "pending" | "done";
 
 const dateParts = new Intl.DateTimeFormat("en-CA", {
@@ -98,6 +116,27 @@ export function elapsed(task: Task, now: number, since = 0) {
   return logged + (task.runningSince === null ? 0 : overlap({ start: task.runningSince, end: now }));
 }
 
+/** The intervals in which you were timing at least one of your own tasks, merged, from `since` on. */
+export function personalIntervals(tasks: Task[], now: number, since = -Infinity): Session[] {
+  const intervals = tasks.filter((task) => !isAgentTask(task))
+    .flatMap((task) => task.runningSince === null ? task.sessions : [...task.sessions, { start: task.runningSince, end: now }])
+    .map(({ start, end }) => ({ start: Math.max(start, since), end }))
+    .filter(({ start, end }) => end > start)
+    .sort((a, b) => a.start - b.start);
+  const merged: Session[] = [];
+  for (const interval of intervals) {
+    const last = merged.at(-1);
+    if (last && interval.start <= last.end) last.end = Math.max(last.end, interval.end);
+    else merged.push({ ...interval });
+  }
+  return merged;
+}
+
+/** Time spent on your own tasks since `since`. Time on two tasks at once counts once. */
+export function focusTime(tasks: Task[], now: number, since = -Infinity) {
+  return personalIntervals(tasks, now, since).reduce((total, { start, end }) => total + end - start, 0);
+}
+
 export function durationLabel(minutes: number) {
   const hours = Math.floor(minutes / 60);
   const remainder = minutes % 60;
@@ -119,6 +158,29 @@ export function statusOf(task: Task): TaskStatus {
 
 export function isAgentTask(task: Task) {
   return task.execution === "agent";
+}
+
+export function clientOf(task: Pick<Task, "client">) {
+  return task.client?.trim() || null;
+}
+
+/** Distinct client names, most used first. Names that differ only in case count as one. */
+export function clientNames(tasks: Task[]) {
+  const counts = new Map<string, { name: string; count: number }>();
+  for (const task of tasks) {
+    const name = clientOf(task);
+    if (!name) continue;
+    const key = name.toLocaleLowerCase("es");
+    const entry = counts.get(key);
+    if (entry) entry.count++;
+    else counts.set(key, { name, count: 1 });
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "es")).map(({ name }) => name);
+}
+
+/** "Cliente · Agente de IA · Categoría", leaving out what does not apply. */
+export function taskSubtitle(task: Task) {
+  return [clientOf(task), isAgentTask(task) && "Agente de IA", categories[task.category]].filter(Boolean).join(" · ");
 }
 
 export function isExampleTask(task: Pick<Task, "id" | "example">) {
@@ -164,13 +226,24 @@ function closeSession(task: Task, now: number): Task {
   };
 }
 
+/** How many of your own tasks can be timed at once. Tasks handled by an agent do not count. */
+export const RUNNING_LIMIT = 2;
+
+/** Your other running tasks that starting `id` would pause to stay within the limit, longest running first. */
+export function tasksToPause(tasks: Task[], id: string): Task[] {
+  const selected = tasks.find((task) => task.id === id);
+  if (!selected || isAgentTask(selected)) return [];
+  const others = tasks.filter((task) => task.id !== id && task.runningSince !== null && !isAgentTask(task))
+    .sort((a, b) => a.runningSince! - b.runningSince! || a.id.localeCompare(b.id));
+  return others.slice(0, Math.max(0, others.length - (RUNNING_LIMIT - 1)));
+}
+
 export function trackTask(tasks: Task[], id: string, action: "start" | "pause" | "finish", now: number) {
   const selected = tasks.find((task) => task.id === id);
   if (!selected || selected.finishedAt !== null) return tasks;
+  const paused = new Set(action === "start" ? tasksToPause(tasks, id).map((task) => task.id) : []);
   return tasks.map((task) => {
-    if (task.id !== id) {
-      return action === "start" && !isAgentTask(selected) && !isAgentTask(task) ? closeSession(task, now) : task;
-    }
+    if (task.id !== id) return paused.has(task.id) ? closeSession(task, now) : task;
     if (action === "start") {
       if (task.runningSince !== null) return task;
       return { ...task, startedAt: task.startedAt ?? now, runningSince: now };
@@ -337,6 +410,7 @@ export function agentPrompt({ task, instructions }: Opportunity) {
   const steps = (task.subtasks ?? []).filter((subtask) => !subtask.done).map((subtask) => "- " + subtask.title);
   return [
     "Tarea: " + task.title,
+    clientOf(task) !== null && "Cliente: " + clientOf(task),
     task.description && "Contexto: " + task.description,
     steps.length > 0 && "Pasos pendientes:\n" + steps.join("\n"),
     task.goal !== null && "Hora meta: " + dayKey(task.goal) + " a las " + clockTime(task.goal) + " (Bogotá).",

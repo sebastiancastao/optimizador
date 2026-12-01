@@ -2,9 +2,11 @@
 
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock3, History, Target } from "lucide-react";
 import { Fragment, useState } from "react";
+import { ClientBalanceCard, HourChart, ProductivityMetrics, WeekdayChart } from "./insights";
+import { type Period, productivity } from "./productivity";
 import {
-  categories, dayKey, durationLabel, fromLocalTime, goalLabel, isAgentTask, type StatusChange,
-  statusHistory, statusLabels, type Task,
+  dayKey, durationLabel, fromLocalTime, goalLabel, type StatusChange, statusHistory, statusLabels, type Task, taskSubtitle,
+  type ClientTargets,
 } from "./tasks";
 
 const minute = 60_000;
@@ -28,10 +30,14 @@ export type AnalysisRow = {
   history: StatusChange[];
 };
 
-export function analysisRows(tasks: Task[], now: number, range: Range): AnalysisRow[] {
+export function periodFor(range: Range, now: number): Period {
   const midnight = fromLocalTime(dayKey(now));
   const start = range === "today" ? midnight : range === "week" ? midnight - 6 * day : range === "month" ? midnight - 29 * day : -Infinity;
-  const end = range === "all" ? Infinity : midnight + day;
+  return { start, end: range === "all" ? Infinity : midnight + day };
+}
+
+export function analysisRows(tasks: Task[], now: number, range: Range): AnalysisRow[] {
+  const { start, end } = periodFor(range, now);
   return tasks.flatMap((task) => {
     const goal = task.goal;
     if (goal === null || goal < start || goal >= end) return [];
@@ -65,9 +71,13 @@ const average = (values: number[]) => values.length ? Math.round(values.reduce((
 const niceSteps = [5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 10080, 20160, 43200];
 const niceScale = (value: number) => niceSteps.find((step) => step >= value) ?? Math.ceil(value / 43200) * 43200;
 
-export default function Analysis({ tasks, now, edit }: { tasks: Task[]; now: number; edit: (id: string) => void }) {
+export default function Analysis({ tasks, now, edit, start, clientTargets, saveClientTargets }: {
+  tasks: Task[]; now: number; edit: (id: string) => void; start: (id: string) => void;
+  clientTargets: ClientTargets; saveClientTargets: (targets: ClientTargets) => void;
+}) {
   const [range, setRange] = useState<Range>("week");
   const rows = analysisRows(tasks, now, range);
+  const insight = productivity(tasks, now, periodFor(range, now));
   const finished = rows.filter(({ outcome }) => outcome === "onTime" || outcome === "late");
   const onTime = finished.filter(({ outcome }) => outcome === "onTime");
   const late = finished.filter(({ outcome }) => outcome === "late");
@@ -85,10 +95,21 @@ export default function Analysis({ tasks, now, edit }: { tasks: Task[]; now: num
 
   return (
     <div className="analysis">
-      <div className="range-filter" role="group" aria-label="Periodo según la hora meta">
+      <div className="range-filter" role="group" aria-label="Periodo del análisis">
         {ranges.map(({ id, label }) => <button key={id} aria-pressed={range === id} onClick={() => setRange(id)}>{label}</button>)}
       </div>
 
+      <h2 className="analysis-section-title">Productividad</h2>
+      <ProductivityMetrics data={insight} />
+      <div className="insight-grid">
+        <WeekdayChart data={insight} />
+        <HourChart data={insight} />
+      </div>
+
+      <h2 className="analysis-section-title">Clientes</h2>
+      <ClientBalanceCard tasks={tasks} data={insight} targets={clientTargets} saveTargets={saveClientTargets} edit={edit} start={start} />
+
+      <h2 className="analysis-section-title">Cumplimiento de la hora meta</h2>
       <section className="metrics" aria-label="Indicadores de cumplimiento">
         {statistics.map(({ icon: Icon, tone, name, value, detail }) => (
           <article className="metric card" key={name}>
@@ -188,7 +209,7 @@ function AnalysisTable({ rows, now, edit }: { rows: AnalysisRow[]; now: number; 
         return (
           <Fragment key={row.task.id}>
             <tr className={open ? "expanded" : undefined}>
-              <td><button className="task-title" onClick={() => edit(row.task.id)}><span className="task-title-text"><strong>{row.task.title}</strong><small>{isAgentTask(row.task) ? "Agente de IA · " : ""}{categories[row.task.category]}</small></span></button></td>
+              <td><button className="task-title" onClick={() => edit(row.task.id)}><span className="task-title-text"><strong>{row.task.title}</strong><small>{taskSubtitle(row.task)}</small></span></button></td>
               <td className="table-goal"><span><Clock3 size={14} aria-hidden="true" />{goalLabel(row.goal, now)}</span></td>
               <td className="analysis-last">
                 <span className={"task-status " + last.status}><i />{statusLabels[last.status]}</span>

@@ -7,15 +7,15 @@ import {
 } from "lucide-react";
 import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import Analysis from "./analysis";
-import { acceptUpload, type CloudStatus, queueChanges, syncWorkspace } from "./cloud";
+import { acceptUpload, changeSettings, type CloudStatus, queueChanges, syncWorkspace } from "./cloud";
 import HandwritingReader from "./handwriting-reader";
 import type { TaskDraft } from "./handwriting";
 import ParallelTimeline from "./parallel-timeline";
 import {
-  agentPrompt, categories, type Category, clockTime, dayKey, durationLabel, elapsed,
-  type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
-  opportunitiesFor, recordStatusChanges, setFinishTime, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
-  subtaskProgress, type Task, type TaskFields, type TaskStatus, timeAfter, timerLabel, trackTask, type WorkspaceData,
+  agentPrompt, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientNames, clientOf, clockTime, dayKey, durationLabel, elapsed,
+  type Execution, focusTime, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
+  opportunitiesFor, recordStatusChanges, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
+  subtaskProgress, type Task, type TaskFields, type TaskStatus, tasksToPause, taskSubtitle, timeAfter, timerLabel, trackTask, type WorkspaceData,
 } from "./tasks";
 
 const initialTime = Date.UTC(2026, 10, 25, 15);
@@ -49,8 +49,10 @@ function readWorkspace(): WorkspaceData | null {
     const data = JSON.parse(raw) as Partial<WorkspaceData> | null;
     if (data?.version !== 1 || !Array.isArray(data.tasks)) return null;
     const cloud = data.cloud && Array.isArray(data.cloud.pending) ? data.cloud : undefined;
+    const settings = settingsFrom(data.settings);
     return {
       version: 1,
+      ...(settings ? { settings } : {}),
       tasks: data.tasks.filter((task) => !isExampleTask(task)),
       cloud: cloud ? { ...cloud, pending: cloud.pending.filter(({ task, id }) => !isExampleTask(task ?? { id })) } : undefined,
     };
@@ -163,7 +165,7 @@ export default function Workspace() {
             const latest = latestData();
             if (previous.cloud?.revision !== latest.cloud?.revision && result.revision !== undefined &&
                 result.revision < (latest.cloud?.revision ?? 0)) requestedAgain = true;
-            persist(acceptUpload(latest, result.tasks, result.changes, result.revision));
+            persist(acceptUpload(latest, result.tasks, result.changes, result.revision, result.settings, result.sentSettings));
           }
         }
       } catch {
@@ -211,8 +213,14 @@ export default function Workspace() {
     const current = latestData();
     const tasks = recordStatusChanges(current.tasks, change(current.tasks), timestamp);
     const cloud = queueChanges(current, tasks);
-    persist({ version: 1, tasks, cloud });
+    persist({ ...current, tasks, cloud });
     if (cloud?.pending.length) requestSync.current();
+  }
+
+  function saveClientTargets(clientTargets: ClientTargets) {
+    persist(changeSettings(latestData(), { clientTargets, changedAt: Date.now() }));
+    requestSync.current();
+    setToast("Proporción guardada.");
   }
 
   function track(id: string, action: "start" | "pause" | "finish") {
@@ -221,10 +229,7 @@ export default function Workspace() {
     commit((tasks) => {
       const task = tasks.find((item) => item.id === id);
       if (!task || task.finishedAt !== null) return tasks;
-      if (action === "start") {
-        const previous = !isAgentTask(task) && tasks.find((item) => item.id !== id && item.runningSince !== null && !isAgentTask(item));
-        message = previous ? "Pusiste en pausa «" + previous.title + "»." : "Cronómetro en marcha.";
-      }
+      if (action === "start") message = startMessage(tasks, task);
       if (action === "pause") message = "Tarea en pausa. Guardamos tu tiempo.";
       if (action === "finish") message = "Tarea terminada a las " + clockTime(timestamp) + ".";
       return trackTask(tasks, id, action, timestamp);
@@ -239,9 +244,7 @@ export default function Workspace() {
     commit((tasks) => {
       const task = tasks.find((item) => item.id === id);
       if (!task || statusOf(task) === status) return tasks;
-      const previous = status === "running" && !isAgentTask(task) &&
-        tasks.find((item) => item.id !== id && item.runningSince !== null && !isAgentTask(item));
-      message = previous ? "Pusiste en pausa «" + previous.title + "»." : "Estado: " + statusLabels[status] + ".";
+      message = status === "running" ? startMessage(tasks, task) : "Estado: " + statusLabels[status] + ".";
       return setTaskStatus(tasks, id, status, timestamp);
     }, timestamp);
     setNow(timestamp);
@@ -278,7 +281,8 @@ export default function Workspace() {
   }
 
   const { tasks } = data;
-  const active = tasks.find((task) => task.runningSince !== null && !isAgentTask(task));
+  const running = tasks.filter((task) => task.runningSince !== null && !isAgentTask(task))
+    .sort((a, b) => b.runningSince! - a.runningSince!);
   const lastPaused = tasks
     .filter((task) => statusOf(task) === "paused" && !isAgentTask(task))
     .sort((a, b) => (b.sessions.at(-1)?.end ?? 0) - (a.sessions.at(-1)?.end ?? 0))[0];
@@ -299,7 +303,7 @@ export default function Workspace() {
     tareas: "Registra lo que haces y fija una hora meta para terminar.",
     paralelo: "Compara tu horario con el de tus agentes de IA.",
     automatizacion: "Encuentra tareas que puedes simplificar con un agente de IA.",
-    analisis: "Compara la hora meta de cada tarea con el momento en que cambió de estado.",
+    analisis: "Descubre tus días y horas más productivos, equilibra el tiempo entre clientes y revisa tus metas.",
   };
   const syncLabel = cloudStatus === "saved"
     ? data.cloud?.pending.length ? "Sincronizando con Supabase" : "Guardado en Supabase"
@@ -354,7 +358,7 @@ export default function Workspace() {
               <Metrics tasks={tasks} now={now} savedMinutes={savedMinutes} suggestionCount={suggestions.length} />
               <div className="dashboard-grid">
                 <div className="dashboard-main">
-                  <FocusCard task={active ?? lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
+                  <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
                   <ParallelTimeline tasks={tasks} now={now} compact edit={openTask} track={track} />
                   <TaskList tasks={tasks} now={now} filter={filter} setFilter={setFilter} edit={openTask} track={track} add={addTask} remove={confirmRemoval} changeStatus={changeStatus} updateSubtasks={updateSubtasks} />
                 </div>
@@ -364,18 +368,19 @@ export default function Workspace() {
           )}
           {view === "tareas" && (
             <div className="tasks-workspace">
-              <FocusCard task={active ?? lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
+              <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
               <TaskList tasks={tasks} now={now} filter={filter} setFilter={setFilter} edit={openTask} track={track} add={addTask} remove={confirmRemoval} changeStatus={changeStatus} updateSubtasks={updateSubtasks} />
             </div>
           )}
           {view === "paralelo" && <ParallelTimeline tasks={tasks} now={now} edit={openTask} track={track} />}
           {view === "automatizacion" && <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} expanded />}
-          {view === "analisis" && <Analysis tasks={tasks} now={now} edit={openTask} />}
+          {view === "analisis" && <Analysis tasks={tasks} now={now} edit={openTask} start={(id) => track(id, "start")}
+            clientTargets={data.settings?.clientTargets ?? {}} saveClientTargets={saveClientTargets} />}
         </main>
       </div>
 
       {overlay?.kind === "task" && (overlay.id === undefined || editTask) && (
-        <TaskEditor key={editTask?.id ?? "new"} task={editTask} draft={overlay.draft} now={now} close={closeOverlay}
+        <TaskEditor key={editTask?.id ?? "new"} task={editTask} draft={overlay.draft} now={now} clients={clientNames(tasks)} close={closeOverlay}
           save={(fields, action, status, finishedAt) => saveTask(fields, editTask?.id, action, status, finishedAt)}
           remove={editTask ? () => removeTask(editTask.id) : undefined}
         />
@@ -408,7 +413,7 @@ function Metrics({ tasks, now, savedMinutes, suggestionCount }: { tasks: Task[];
     [task.createdAt, task.finishedAt, task.startedAt, task.goal].some((date) => date !== null && dayKey(date) === today) ||
     elapsed(task, now, midnight) > 0,
   );
-  const time = Math.floor(tasks.reduce((sum, task) => sum + (isAgentTask(task) ? 0 : elapsed(task, now, midnight)), 0) / minute);
+  const time = Math.floor(focusTime(tasks, now, midnight) / minute);
   const withGoal = completed.filter((task) => task.goal !== null);
   const onTime = withGoal.filter((task) => task.finishedAt! <= task.goal!).length;
   const statistics = [
@@ -432,6 +437,22 @@ function Metrics({ tasks, now, savedMinutes, suggestionCount }: { tasks: Task[];
 
 type Track = (id: string, action: "start" | "pause" | "finish") => void;
 
+/** Toast for starting `task`: says which task was paused to stay within the limit, if any. */
+function startMessage(tasks: Task[], task: Task) {
+  const paused = tasksToPause(tasks, task.id)[0];
+  if (paused) return "Pusiste en pausa «" + paused.title + "»: puedes tener " + RUNNING_LIMIT + " tareas en curso a la vez.";
+  const alongside = !isAgentTask(task) && tasks.some((item) => item.id !== task.id && item.runningSince !== null && !isAgentTask(item));
+  return alongside ? "Cronómetro en marcha. Tienes " + RUNNING_LIMIT + " tareas en curso." : "Cronómetro en marcha.";
+}
+
+/** One focus card per running task (up to two), or the last paused task when none is running. */
+function FocusCards({ running, lastPaused, ...props }: {
+  running: Task[]; lastPaused?: Task; nextTask?: Task; now: number; track: Track; edit: (id: string) => void; add: () => void;
+}) {
+  if (running.length < 2) return <FocusCard task={running[0] ?? lastPaused} {...props} />;
+  return <div className="focus-pair">{running.map((task) => <FocusCard key={task.id} task={task} {...props} />)}</div>;
+}
+
 function FocusCard({ task, nextTask, now, track, edit, add }: {
   task?: Task; nextTask?: Task; now: number; track: Track; edit: (id: string) => void; add: () => void;
 }) {
@@ -450,7 +471,7 @@ function FocusCard({ task, nextTask, now, track, edit, add }: {
         {task && <button className="focus-more icon-button" aria-label="Editar tarea activa" title="Editar tarea" onClick={() => edit(task.id)}><MoreHorizontal size={21} /></button>}
       </div>
       <h2>{task?.title ?? "Empieza a registrar tu tiempo"}</h2>
-      <p className="focus-category">{task ? categories[task.category] : "Inicia una tarea para ver cuánto tiempo le dedicas."}</p>
+      <p className="focus-category">{task ? taskSubtitle(task) : "Inicia una tarea para ver cuánto tiempo le dedicas."}</p>
       <div className="focus-bottom">
         <div className="focus-stats">
           <div className="focus-duration">
@@ -524,7 +545,7 @@ function TaskList({ tasks, now, filter, setFilter, edit, track, add, remove, cha
                 <tr className={open ? "expanded" : undefined}>
                   <td>
                     <div className="task-cell">
-                      <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong><small>{isAgentTask(task) ? "Agente de IA · " : ""}{categories[task.category]}</small></span></button>
+                      <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong><small>{taskSubtitle(task)}</small></span></button>
                       {progress.total > 0 && (
                         <button className={"subtask-toggle" + (progress.done === progress.total ? " complete" : "")} aria-expanded={open} aria-controls={open ? panelId : undefined}
                           title={open ? "Ocultar subtareas" : "Ver subtareas"} aria-label={progress.done + " de " + progress.total + " subtareas completadas. " + (open ? "Ocultar" : "Ver") + " subtareas de " + task.title}
@@ -672,8 +693,15 @@ function DeleteConfirmation({ task, cancel, remove }: { task: Task; cancel: () =
   );
 }
 
-function TaskEditor({ task, draft, now, close, save, remove }: {
-  task?: Task; draft?: TaskDraft; now: number; close: () => void;
+/** Reuses the spelling of an existing client when the typed name differs only in case or spacing. */
+function matchClient(typed: string, clients: string[]) {
+  const name = typed.trim().replace(/\s+/g, " ");
+  if (!name) return null;
+  return clients.find((existing) => existing.toLocaleLowerCase("es") === name.toLocaleLowerCase("es")) ?? name;
+}
+
+function TaskEditor({ task, draft, now, clients, close, save, remove }: {
+  task?: Task; draft?: TaskDraft; now: number; clients: string[]; close: () => void;
   save: (fields: TaskFields, action: SaveAction, status?: TaskStatus, finishedAt?: number) => void; remove?: () => void;
 }) {
   const initialStatus = task ? statusOf(task) : "pending";
@@ -686,6 +714,7 @@ function TaskEditor({ task, draft, now, close, save, remove }: {
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
   const [title, setTitle] = useState(task?.title ?? draft?.title ?? "");
   const [description, setDescription] = useState(task?.description ?? draft?.description ?? "");
+  const [client, setClient] = useState(task ? clientOf(task) ?? "" : "");
   const [category, setCategory] = useState<Category>(task?.category ?? "focus");
   const [execution, setExecution] = useState<Execution>(task?.execution ?? "personal");
   const [schedule, setSchedule] = useState(task?.plannedStart != null ? localInput(task.plannedStart) : "");
@@ -719,7 +748,7 @@ function TaskEditor({ task, draft, now, close, save, remove }: {
     const pending = newSubtaskTitle.trim() && subtasks.length < SUBTASK_LIMIT ? [newSubtask(newSubtaskTitle)] : [];
     const cleaned = [...subtasks, ...pending].map((item) => ({ ...item, title: item.title.trim() })).filter((item) => item.title);
     save(
-      { title: title.trim(), description: description.trim(), category, goal, effort: effort ? Number(effort) : null, recurring, execution, plannedStart, subtasks: cleaned },
+      { title: title.trim(), client: matchClient(client, clients), description: description.trim(), category, goal, effort: effort ? Number(effort) : null, recurring, execution, plannedStart, subtasks: cleaned },
       action === "start" || action === "finish" ? action : "save",
       status !== initialStatus ? status : undefined,
       editFinish ? finishAt : undefined,
@@ -751,6 +780,11 @@ function TaskEditor({ task, draft, now, close, save, remove }: {
     <Dialog title={task ? "Editar tarea" : "Nueva tarea"} close={close}>
       <form className="task-form" onSubmit={onSubmit}>
         <label>Nombre de la tarea<input autoFocus required maxLength={100} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Ej. Preparar el informe de la semana" /></label>
+        <label>Cliente <span className="optional">(opcional)</span>
+          <input list="client-options" maxLength={CLIENT_NAME_LIMIT} value={client} onChange={(event) => setClient(event.target.value)}
+            placeholder={clients.length ? "Elige uno o escribe un cliente nuevo" : "Ej. Acme"} autoComplete="off" />
+          <datalist id="client-options">{clients.map((name) => <option key={name} value={name} />)}</datalist>
+        </label>
         {task && (
           <div className={status === "done" ? "form-grid status-grid" : undefined}>
             <label>Estado<span className="select-wrap"><select value={status} onChange={(event) => changeStatus(event.target.value as TaskStatus)}>
