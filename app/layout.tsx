@@ -6,6 +6,7 @@ import "./parallel.css";
 import "./handwriting.css";
 import "./analysis.css";
 import "./insights.css";
+import "./clients.css";
 
 export const metadata: Metadata = {
   title: "Pulso · Productividad personal",

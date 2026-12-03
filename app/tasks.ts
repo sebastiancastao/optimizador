@@ -1,3 +1,5 @@
+import { type ClientRegistry, registryFrom } from "./clients";
+
 export const TIME_ZONE = "America/Bogota";
 export const STORAGE_KEY = "pulso.workspace.v1";
 const minute = 60_000;
@@ -38,24 +40,40 @@ export type Task = {
   sessions: Session[];
   subtasks?: Subtask[];
   statusLog?: StatusChange[];
+  /** Set on a task created to improve another one (a review, a check…). null or missing: a regular task. */
+  quality?: QualityLink | null;
   example?: true;
 };
 
-export type TaskFields = Pick<Task, "title" | "client" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart" | "subtasks">;
+export const qualityKinds = {
+  review: "Revisión",
+  verify: "Verificación",
+  client: "Validación con el cliente",
+  retro: "Retrospectiva",
+  template: "Plantilla",
+  prompt: "Mejora de instrucción",
+} as const;
+export type QualityKind = keyof typeof qualityKinds;
+/** of: the id of the task this one improves. */
+export type QualityLink = { of: string; kind: QualityKind };
+
+export type TaskFields = Pick<Task, "title" | "client" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart" | "subtasks"> & Partial<Pick<Task, "quality">>;
 export type CloudChange = { id: string; task: Task | null; changedAt: number; token: string };
 /** Weights per client (keyed by the lower-case name). A client without a weight shares equally; 0 leaves it out of the balance. */
 export type ClientTargets = Record<string, number>;
-export type WorkspaceSettings = { clientTargets: ClientTargets; changedAt: number };
+/** clients: the saved clients and their colors; see clients.ts. */
+export type WorkspaceSettings = { clientTargets: ClientTargets; clients?: ClientRegistry; changedAt: number };
 /** settingsPending: the settings changed here and the cloud has not confirmed them yet. */
 export type CloudState = { initialized: boolean; pending: CloudChange[]; revision?: number; settingsPending?: boolean };
 export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState; settings?: WorkspaceSettings };
 
 export function settingsFrom(value: unknown): WorkspaceSettings | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { clientTargets, changedAt } = value as Partial<WorkspaceSettings>;
+  const { clientTargets, changedAt, clients } = value as Partial<WorkspaceSettings>;
   if (typeof changedAt !== "number" || !clientTargets || typeof clientTargets !== "object" || Array.isArray(clientTargets)) return undefined;
   return {
     changedAt,
+    clients: registryFrom(clients),
     clientTargets: Object.fromEntries(Object.entries(clientTargets)
       .filter(([, weight]) => typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100)),
   };
@@ -176,6 +194,11 @@ export function clientNames(tasks: Task[]) {
     else counts.set(key, { name, count: 1 });
   }
   return [...counts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "es")).map(({ name }) => name);
+}
+
+/** "Agente de IA · Categoría": the subtitle without the client, which is shown on its color. */
+export function taskMeta(task: Task) {
+  return [isAgentTask(task) && "Agente de IA", categories[task.category]].filter(Boolean).join(" · ");
 }
 
 /** "Cliente · Agente de IA · Categoría", leaving out what does not apply. */
@@ -325,12 +348,14 @@ export function setTaskStatus(tasks: Task[], id: string, status: TaskStatus, now
     : { ...task, startedAt: status === "paused" ? task.startedAt ?? now : null });
 }
 
-type AgentTemplate = {
+export type AgentTemplate = {
   keywords: RegExp;
   agent: string;
   recommendation: string;
   instructions: string;
   ratio: number;
+  /** What a person should check in this agent's work. */
+  check: string;
 };
 
 const templates: AgentTemplate[] = [
@@ -340,6 +365,7 @@ const templates: AgentTemplate[] = [
     recommendation: "Extrae decisiones y próximos pasos de tus notas.",
     instructions: "Lee las notas o la transcripción adjunta. Resume decisiones, tareas, responsables y fechas en una tabla. Marca los datos ausentes como pendientes de confirmar.",
     ratio: 0.6,
+    check: "Confirmar que cada decisión, responsable y fecha coincide con lo que se dijo",
   },
   {
     keywords: /\b(informe\w*|reporte\w*|metric\w*|report\w*|resumen\w*)\b/,
@@ -347,6 +373,7 @@ const templates: AgentTemplate[] = [
     recommendation: "Consolida los datos y prepara el primer borrador.",
     instructions: "Usa las fuentes compartidas para preparar un informe con resumen ejecutivo, resultados, cambios relevantes y siguientes pasos. Cita los datos de origen y señala las cifras que requieren validación.",
     ratio: 0.5,
+    check: "Validar cada cifra del informe contra su fuente",
   },
   {
     keywords: /\b(correo\w*|email\w*|mensaje\w*|seguimiento\w*|inbox)\b/,
@@ -354,6 +381,7 @@ const templates: AgentTemplate[] = [
     recommendation: "Clasifica los mensajes y redacta respuestas.",
     instructions: "Clasifica los mensajes compartidos por urgencia y tema. Propón un borrador breve para cada respuesta pendiente. Entrega los borradores para revisión antes de cualquier envío.",
     ratio: 0.5,
+    check: "Confirmar que ningún borrador se envió sin tu aprobación",
   },
   {
     keywords: /\b(datos|hojas|tablas|csv|excel|clasifica\w*|consolida\w*|inventario\w*)\b/,
@@ -361,6 +389,7 @@ const templates: AgentTemplate[] = [
     recommendation: "Ordena los datos y señala inconsistencias.",
     instructions: "Revisa los datos compartidos, unifica formatos y separa las filas ambiguas o duplicadas. Devuelve una tabla, un resumen de cambios y las preguntas abiertas.",
     ratio: 0.5,
+    check: "Revisar una muestra de filas contra los datos originales",
   },
   {
     keywords: /\b(investig\w*|compar\w*|busqueda\w*|research|documenta\w*)\b/,
@@ -368,6 +397,7 @@ const templates: AgentTemplate[] = [
     recommendation: "Reúne fuentes y sintetiza los hallazgos.",
     instructions: "Prepara una síntesis con fuentes verificables, hallazgos, limitaciones y preguntas abiertas. Distingue hechos comprobados de inferencias.",
     ratio: 0.4,
+    check: "Abrir las fuentes citadas y confirmar que dicen lo que afirma la síntesis",
   },
   {
     keywords: /\b(redact\w*|tradu\w*|articul\w*|publicacion\w*|contenido\w*|borrador\w*)\b/,
@@ -375,6 +405,7 @@ const templates: AgentTemplate[] = [
     recommendation: "Genera un borrador a partir de tus indicaciones.",
     instructions: "Prepara un primer borrador a partir del material compartido. Respeta el tono y el público objetivo, y marca los pasajes que necesitan revisión.",
     ratio: 0.4,
+    check: "Leer el texto completo y ajustar el tono al público",
   },
 ];
 
@@ -384,6 +415,7 @@ const recurringTemplate: AgentTemplate = {
   recommendation: "Convierte los pasos repetidos en una plantilla reutilizable.",
   instructions: "Identifica las entradas, los pasos repetidos y el resultado esperado. Propón un flujo de trabajo, indica qué pasos se pueden delegar y señala las decisiones que requieren revisión humana.",
   ratio: 0.3,
+  check: "Probar el flujo propuesto con un caso real antes de adoptarlo",
 };
 
 export type Opportunity = {
@@ -394,10 +426,21 @@ export type Opportunity = {
   savedMinutes: number | null;
 };
 
+/** Lower case and without accents, for keyword matching. */
+export function plainText(task: Pick<Task, "title" | "description">) {
+  return (task.title + " " + task.description).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+export function agentTemplateFor(task: Task): AgentTemplate | null {
+  const description = plainText(task);
+  return templates.find((option) => option.keywords.test(description)) ?? (task.recurring ? recurringTemplate : null);
+}
+
 export function opportunitiesFor(tasks: Task[], now: number): Opportunity[] {
   return tasks.flatMap((task) => {
-    const description = (task.title + " " + task.description).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-    const template = templates.find((option) => option.keywords.test(description)) ?? (task.recurring ? recurringTemplate : null);
+    // Tasks that check other tasks are left out: they are the human review step.
+    if (task.quality) return [];
+    const template = agentTemplateFor(task);
     if (!template) return [];
     const minutes = Math.round(elapsed(task, now) / minute);
     const baseline = task.finishedAt === null ? task.effort ?? minutes : minutes || task.effort || 0;

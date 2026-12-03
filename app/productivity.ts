@@ -1,3 +1,4 @@
+import { clientKey } from "./clients";
 import {
   clientNames, clientOf, type ClientTargets, dayKey, fromLocalTime, isAgentTask, personalIntervals, type Session, statusOf, type Task,
 } from "./tasks";
@@ -16,7 +17,7 @@ type Slice = { at: number; ms: number };
 /** Monday = 0 … Sunday = 6, in Bogotá time. */
 export const weekdayOf = (timestamp: number) => (new Date(timestamp - bogotaOffset).getUTCDay() + 6) % 7;
 export const hourOf = (timestamp: number) => new Date(timestamp - bogotaOffset).getUTCHours();
-export const clientKey = (name: string) => name.toLocaleLowerCase("es");
+export { clientKey };
 
 /** Cuts intervals, within the period, into pieces that never cross an hour boundary. */
 function hourSlices(intervals: Session[], now: number, { start, end }: Period): Slice[] {

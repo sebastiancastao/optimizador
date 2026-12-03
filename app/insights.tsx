@@ -2,6 +2,7 @@
 
 import { ArrowDown, ArrowUp, CalendarRange, Check, Clock3, Gauge, Minus, Play, Scale, Sun, Timer, Users } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { ClientDot } from "./client-ui";
 import { BALANCE_TOLERANCE, type ClientBalance, clientBalance, type Productivity } from "./productivity";
 import { type ClientTargets, durationLabel, statusLabels, statusOf, type Task } from "./tasks";
 
@@ -148,7 +149,7 @@ export function ClientBalanceCard({ tasks, data, targets, saveTargets, edit, sta
           <ul>
             {rows.map((row) => (
               <li key={row.key}>
-                <label htmlFor={"target-" + row.key}>{row.name}</label>
+                <label htmlFor={"target-" + row.key}><ClientDot name={row.name} />{row.name}</label>
                 <span className="percent-input">
                   <input id={"target-" + row.key} type="number" min="0" max="100" step="1" inputMode="numeric" value={draft[row.key] ?? ""}
                     onChange={(event) => setDraft({ ...draft, [row.key]: event.target.value })} />%
@@ -195,7 +196,7 @@ export function ClientBalanceCard({ tasks, data, targets, saveTargets, edit, sta
                 (row.missing >= 1 ? ". Le faltan " + minutes(row.missing) : "") + ". " + row.open + (row.open === 1 ? " tarea abierta." : " tareas abiertas.");
               return (
                 <li key={row.key} tabIndex={0} aria-label={summary}>
-                  <span className="balance-name" aria-hidden="true"><strong>{row.name}</strong><small>{minutes(row.minutes)} · {row.open} {row.open === 1 ? "abierta" : "abiertas"}</small></span>
+                  <span className="balance-name" aria-hidden="true"><strong><ClientDot name={row.name} />{row.name}</strong><small>{minutes(row.minutes)} · {row.open} {row.open === 1 ? "abierta" : "abiertas"}</small></span>
                   <span className="balance-track" aria-hidden="true">
                     {included && row.actual > 0 && <span className="balance-fill" style={{ width: row.actual * 100 + "%" }} />}
                     {row.target > 0 && <span className="balance-marker" style={{ left: row.target * 100 + "%" }} />}

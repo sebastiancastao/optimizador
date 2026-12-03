@@ -4,6 +4,9 @@ import {
 
 export type CloudStatus = "local" | "saved" | "pending";
 
+/** Settings as JSON with a fixed key order, to tell whether they changed. */
+const settingsJson = (settings: WorkspaceSettings | undefined) => JSON.stringify(settingsFrom(settings));
+
 const newChange = (id: string, task: Task | null, changedAt: number): CloudChange => ({
   id, task, changedAt, token: globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36),
 });
@@ -25,7 +28,10 @@ export function queueChanges(current: WorkspaceData, tasks: Task[]): CloudState 
   return { ...current.cloud, initialized: current.cloud?.initialized ?? false, pending: [...pending.values()], revision: current.cloud?.revision };
 }
 
-/** Saves new settings locally and marks them for upload. */
+/**
+ * Saves new settings locally and marks them for upload. changedAt dates the client proportions only:
+ * bump it when they change, and keep it when only the saved clients change (each client has its own date).
+ */
 export function changeSettings(current: WorkspaceData, settings: WorkspaceSettings): WorkspaceData {
   return {
     ...current, settings,
@@ -47,16 +53,16 @@ export function nextUpload(data: WorkspaceData): CloudChange[] {
 
 /**
  * remoteSettings is undefined when the server cannot store settings yet; then local settings stay pending.
- * sentSettings is the version this sync uploaded, if any: a newer local edit made meanwhile stays pending.
+ * sentSettings is the settings this sync uploaded, as JSON, if any: a newer local edit made meanwhile stays pending.
  */
 export function acceptUpload(
   latest: WorkspaceData, cloudTasks: Task[], uploaded: CloudChange[], revision?: number,
-  remoteSettings?: WorkspaceSettings | null, sentSettings?: number,
+  remoteSettings?: WorkspaceSettings | null, sentSettings?: string,
 ): WorkspaceData {
   const confirmed = new Set(uploaded.map((change) => change.token));
   const pending = latest.cloud?.pending.filter((change) => !confirmed.has(change.token)) ?? [];
   const settingsPending = Boolean(latest.cloud?.settingsPending) &&
-    (remoteSettings === undefined || sentSettings === undefined || latest.settings?.changedAt !== sentSettings);
+    (remoteSettings === undefined || sentSettings === undefined || settingsJson(latest.settings) !== sentSettings);
   const settings = settingsPending || !remoteSettings ? latest.settings : remoteSettings;
   if (revision !== undefined && revision < (latest.cloud?.revision ?? 0)) {
     return { ...latest, cloud: { initialized: true, pending, revision: latest.cloud?.revision, settingsPending } };
@@ -97,5 +103,5 @@ export async function syncWorkspace(data: WorkspaceData, signal: AbortSignal) {
   if (!Array.isArray(result.tasks)) return { status: "pending" } as const;
   // undefined: the server cannot store settings. null: nothing stored yet.
   const remoteSettings = "settings" in result ? settingsFrom(result.settings) ?? null : undefined;
-  return { status: "saved", tasks: result.tasks, changes, revision: result.revision, settings: remoteSettings, sentSettings: settings?.changedAt } as const;
+  return { status: "saved", tasks: result.tasks, changes, revision: result.revision, settings: remoteSettings, sentSettings: settings && settingsJson(settings) } as const;
 }

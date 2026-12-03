@@ -45,6 +45,15 @@ function statusLogFrom(value) {
   return log;
 }
 
+const qualityKinds = new Set(["review", "verify", "client", "retro", "template", "prompt"]);
+
+// undefined: the client sent no link (older versions). null: a regular task.
+function qualityFrom(value) {
+  if (value === undefined || value === null) return value;
+  if (!value || typeof value.of !== "string" || !taskIdPattern.test(value.of) || !qualityKinds.has(value.kind)) return false;
+  return { of: value.of, kind: value.kind };
+}
+
 function taskFrom(input, id) {
   if (!input || input.id !== id || typeof input.title !== "string" ||
       !input.title.trim() || input.title.length > 100 || !allowedCategories.has(input.category) ||
@@ -66,17 +75,38 @@ function taskFrom(input, id) {
   if (subtasks === null) return null;
   const statusLog = statusLogFrom(input.statusLog);
   if (statusLog === null) return null;
+  const quality = qualityFrom(input.quality);
+  if (quality === false || quality?.of === id) return null;
 
   return {
     id, title: input.title, client, description: input.description, category: input.category,
     goal: input.goal, effort: input.effort, recurring: input.recurring,
-    execution, plannedStart, subtasks, statusLog,
+    execution, plannedStart, subtasks, statusLog, quality,
     createdAt: input.createdAt, startedAt: input.startedAt, finishedAt: input.finishedAt,
     runningSince: input.runningSince, sessions: input.sessions.map(({ start, end }) => ({ start, end })),
   };
 }
 
 const clientKeyPattern = /^\S(?:.{0,58}\S)?$/u;
+// Must match clientPalette and CLIENT_REGISTRY_LIMIT in app/clients.ts.
+const clientColors = new Set(["indigo", "teal", "amber", "rose", "sky", "violet", "green", "orange", "pink", "slate"]);
+const clientLimit = 300;
+
+function clientsFrom(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  const entries = Object.entries(input).flatMap(([key, record]) => {
+    if (!clientKeyPattern.test(key) || !record || typeof record.name !== "string" || record.name.trim() !== record.name ||
+        record.name.toLocaleLowerCase("es") !== key || !clientColors.has(record.color) || !timestamp(record.updatedAt)) return [];
+    return [[key, { name: record.name, color: record.color, updatedAt: record.updatedAt, ...(record.deleted === true ? { deleted: true } : {}) }]];
+  });
+  return Object.fromEntries(limitClients(entries));
+}
+
+// Keeps every live client first, then the newest tombstones.
+function limitClients(entries) {
+  if (entries.length <= clientLimit) return entries;
+  return entries.sort(([, a], [, b]) => Number(!b.deleted) - Number(!a.deleted) || b.updatedAt - a.updatedAt).slice(0, clientLimit);
+}
 
 function settingsFrom(input) {
   if (!input || typeof input !== "object" || !timestamp(input.changedAt)) return null;
@@ -86,7 +116,23 @@ function settingsFrom(input) {
   const entries = Object.entries(targets).filter(([key, weight]) =>
     clientKeyPattern.test(key) && key === key.toLocaleLowerCase("es") &&
     typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100);
-  return { clientTargets: Object.fromEntries(entries.slice(0, 200)), changedAt: input.changedAt };
+  return { clientTargets: Object.fromEntries(entries.slice(0, 200)), clients: clientsFrom(input.clients), changedAt: input.changedAt };
+}
+
+// The newest proportions win as a whole; clients merge one by one, newest entry first,
+// so a client added on one device is not lost to an edit made on another.
+function mergeSettings(current, incoming) {
+  if (!current) return incoming;
+  const newer = incoming.changedAt >= current.changedAt;
+  const clients = { ...current.clients };
+  for (const [key, record] of Object.entries(incoming.clients)) {
+    if (!clients[key] || record.updatedAt >= clients[key].updatedAt) clients[key] = record;
+  }
+  return {
+    clientTargets: newer ? incoming.clientTargets : current.clientTargets,
+    clients: Object.fromEntries(limitClients(Object.entries(clients))),
+    changedAt: Math.max(current.changedAt, incoming.changedAt),
+  };
 }
 
 function parseBody(body) {
@@ -128,7 +174,8 @@ function merge(records, changes) {
       const statusLog = task.statusLog ?? previous?.task?.statusLog;
       // Clients that predate the client field send none; keep what was stored. null clears it.
       const client = task.client === undefined ? previous?.task?.client ?? null : task.client;
-      next[id] = { changedAt, task: { ...task, client, execution, plannedStart, subtasks, ...(statusLog ? { statusLog } : {}) } };
+      const quality = task.quality === undefined ? previous?.task?.quality ?? null : task.quality;
+      next[id] = { changedAt, task: { ...task, client, execution, plannedStart, subtasks, quality, ...(statusLog ? { statusLog } : {}) } };
     }
   }
 
@@ -244,8 +291,7 @@ export async function workspaceApi(request, env) {
       if (rows === null) return json({ error: "migration_required" }, 503);
       const previous = rows[0];
       const current = storedSettings(previous?.settings);
-      // The most recent edit wins, as for tasks.
-      const settings = body.settings && db.supportsSettings && body.settings.changedAt >= (current?.changedAt ?? 0) ? body.settings : undefined;
+      const settings = body.settings && db.supportsSettings ? mergeSettings(current, body.settings) : undefined;
       if (!body.changes.length && !settings) return reply(previous?.tasks ?? {}, previous?.revision ?? 0, current);
       const records = merge(previous?.tasks ?? {}, body.changes);
       const saved = await db.save(owner, previous, records, settings);

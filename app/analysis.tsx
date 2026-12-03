@@ -2,10 +2,11 @@
 
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock3, History, Target } from "lucide-react";
 import { Fragment, useState } from "react";
+import { TaskSubtitle } from "./client-ui";
 import { ClientBalanceCard, HourChart, ProductivityMetrics, WeekdayChart } from "./insights";
 import { type Period, productivity } from "./productivity";
 import {
-  dayKey, durationLabel, fromLocalTime, goalLabel, type StatusChange, statusHistory, statusLabels, type Task, taskSubtitle,
+  dayKey, durationLabel, fromLocalTime, goalLabel, type StatusChange, statusHistory, statusLabels, type Task,
   type ClientTargets,
 } from "./tasks";
 
@@ -209,7 +210,7 @@ function AnalysisTable({ rows, now, edit }: { rows: AnalysisRow[]; now: number; 
         return (
           <Fragment key={row.task.id}>
             <tr className={open ? "expanded" : undefined}>
-              <td><button className="task-title" onClick={() => edit(row.task.id)}><span className="task-title-text"><strong>{row.task.title}</strong><small>{taskSubtitle(row.task)}</small></span></button></td>
+              <td><button className="task-title" onClick={() => edit(row.task.id)}><span className="task-title-text"><strong>{row.task.title}</strong><TaskSubtitle task={row.task} /></span></button></td>
               <td className="table-goal"><span><Clock3 size={14} aria-hidden="true" />{goalLabel(row.goal, now)}</span></td>
               <td className="analysis-last">
                 <span className={"task-status " + last.status}><i />{statusLabels[last.status]}</span>

@@ -1,21 +1,29 @@
 "use client";
 
 import {
-  Activity, Bot, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
+  Activity, Bot, Building2, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
   Clock3, Copy, FileText, Flag, LayoutGrid, ListChecks, Mail, MoreHorizontal,
-  Pause, Pencil, Play, Plus, ScanText, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
+  Pause, Pencil, Play, Plus, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
 } from "lucide-react";
-import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import Analysis from "./analysis";
+import { ClientDot, ClientsContext, clientStyle, ClientTag, TaskSubtitle } from "./client-ui";
+import {
+  allClients, type ClientColor, type ClientFilter, clientInfo, clientKey, cleanClientName, matchesClient, NO_CLIENT, registerClients, removeClient,
+  renameClientInTasks, saveClient,
+} from "./clients";
+import ClientsView, { ClientEditor } from "./clients-view";
 import { acceptUpload, changeSettings, type CloudStatus, queueChanges, syncWorkspace } from "./cloud";
 import HandwritingReader from "./handwriting-reader";
 import type { TaskDraft } from "./handwriting";
 import ParallelTimeline from "./parallel-timeline";
+import { type QualityLinks, qualityLinks, type QualityOption, qualityOptions, qualityState, qualityTaskFields, reviewOf } from "./quality";
+import QualityPanel from "./quality-dialog";
 import {
-  agentPrompt, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientNames, clientOf, clockTime, dayKey, durationLabel, elapsed,
+  agentPrompt, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientOf, clockTime, dayKey, durationLabel, elapsed,
   type Execution, focusTime, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
-  opportunitiesFor, recordStatusChanges, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
-  subtaskProgress, type Task, type TaskFields, type TaskStatus, tasksToPause, taskSubtitle, timeAfter, timerLabel, trackTask, type WorkspaceData,
+  opportunitiesFor, qualityKinds, recordStatusChanges, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
+  subtaskProgress, type Task, type TaskFields, type TaskStatus, taskMeta, tasksToPause, timeAfter, timerLabel, trackTask, type WorkspaceData, type WorkspaceSettings,
 } from "./tasks";
 
 const initialTime = Date.UTC(2026, 10, 25, 15);
@@ -26,6 +34,7 @@ const localInput = (timestamp: number) => dayKey(timestamp) + "T" + clockTime(ti
 const navigation = [
   { id: "resumen", label: "Resumen", icon: LayoutGrid },
   { id: "tareas", label: "Mis tareas", icon: ListChecks },
+  { id: "clientes", label: "Clientes", icon: Building2 },
   { id: "paralelo", label: "En paralelo", icon: ChartNoAxesGantt },
   { id: "automatizacion", label: "Automatización", icon: Sparkles },
   { id: "analisis", label: "Análisis", icon: ChartColumn },
@@ -38,7 +47,12 @@ type Overlay =
   | { kind: "task"; id?: string; draft?: TaskDraft }
   | { kind: "agent"; id: string }
   | { kind: "delete"; id: string }
-  | { kind: "note" };
+  | { kind: "note" }
+  | { kind: "client"; key?: string }
+  | { kind: "quality"; id: string };
+type ToastAction = { label: string; run: () => void };
+type Notify = (message: string, action?: ToastAction) => void;
+const emptySettings: WorkspaceSettings = { clientTargets: {}, changedAt: 0 };
 
 const categoryIcons = { focus: FileText, admin: Mail, meetings: Users, planning: ClipboardList, personal: UserRound };
 
@@ -75,7 +89,9 @@ export default function Workspace() {
   const [view, setView] = useState<View>("resumen");
   const [filter, setFilter] = useState<Filter>("all");
   const [overlay, setOverlay] = useState<Overlay | null>(null);
-  const [toast, setToast] = useState("");
+  const [toast, setToastState] = useState<{ message: string; action?: ToastAction } | null>(null);
+  const setToast: Notify = useCallback((message, action) => setToastState(message ? { message, action } : null), []);
+  const [clientFilter, setClientFilter] = useState<ClientFilter>("");
   const [storageError, setStorageError] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>("local");
   const hasActiveTask = data.tasks.some((task) => task.runningSince !== null);
@@ -205,7 +221,7 @@ export default function Workspace() {
 
   useEffect(() => {
     if (!toast) return;
-    const timeout = window.setTimeout(() => setToast(""), 3500);
+    const timeout = window.setTimeout(() => setToastState(null), toast.action ? 8000 : 3500);
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
@@ -217,38 +233,113 @@ export default function Workspace() {
     if (cloud?.pending.length) requestSync.current();
   }
 
-  function saveClientTargets(clientTargets: ClientTargets) {
-    persist(changeSettings(latestData(), { clientTargets, changedAt: Date.now() }));
+  /** changedAt dates the proportions; client edits keep it, since each client carries its own date. */
+  function updateSettings(change: (settings: WorkspaceSettings) => WorkspaceSettings) {
+    const current = latestData();
+    const before = current.settings ?? emptySettings;
+    const next = change(before);
+    if (next === before) return;
+    persist(changeSettings(current, next));
     requestSync.current();
+  }
+
+  function saveClientTargets(clientTargets: ClientTargets) {
+    updateSettings((settings) => ({ ...settings, clientTargets, changedAt: Date.now() }));
     setToast("Proporción guardada.");
+  }
+
+  /** Saves the clients named in tasks that are not saved yet, so they keep a color everywhere. */
+  function registerClient(name: string | null | undefined) {
+    updateSettings((settings) => {
+      const clients = registerClients(settings.clients ?? {}, [name], Date.now());
+      return clients === settings.clients ? settings : { ...settings, clients };
+    });
+  }
+
+  function saveClientRecord(previousKey: string | undefined, name: string, color: ClientColor) {
+    const timestamp = Date.now();
+    const key = clientKey(name);
+    updateSettings((settings) => {
+      const clientTargets = { ...settings.clientTargets };
+      // A renamed client keeps its proportion, unless it is merged into a client that has one.
+      if (previousKey !== undefined && previousKey !== key && previousKey in clientTargets) {
+        if (!(key in clientTargets)) clientTargets[key] = clientTargets[previousKey];
+        delete clientTargets[previousKey];
+      }
+      return { ...settings, clientTargets, clients: saveClient(settings.clients ?? {}, previousKey, name, color, timestamp) };
+    });
+    if (previousKey !== undefined) commit((items) => renameClientInTasks(items, previousKey, name), timestamp);
+    if (clientFilter === previousKey) setClientFilter(key);
+    setOverlay(null);
+    setToast(previousKey === undefined ? "Cliente guardado." : "Cliente actualizado.");
+  }
+
+  function deleteClient(key: string) {
+    updateSettings((settings) => {
+      const clientTargets = { ...settings.clientTargets };
+      delete clientTargets[key];
+      return { ...settings, clientTargets, clients: removeClient(settings.clients ?? {}, key, Date.now()) };
+    });
+    if (clientFilter === key) setClientFilter("");
+    setOverlay(null);
+    setToast("Cliente eliminado.");
+  }
+
+  /** Adds a task linked to `source` that checks or improves it, and offers to open it. */
+  function createQualityTask(source: Task, option: QualityOption) {
+    const timestamp = Date.now();
+    const created = newTask(qualityTaskFields(source, option), timestamp);
+    registerClient(created.client);
+    commit((items) => [created, ...items], timestamp);
+    setNow(timestamp);
+    setOverlay(null);
+    setToast("Tarea de " + qualityKinds[option.kind].toLocaleLowerCase("es") + " creada.", { label: "Abrir", run: () => setOverlay({ kind: "task", id: created.id }) });
+  }
+
+  /** One click from a finished agent task to its review: creates it, or opens the one that exists. */
+  function quickReview(id: string) {
+    const current = latestData().tasks;
+    const source = current.find((task) => task.id === id);
+    if (!source) return;
+    const existing = reviewOf(source, qualityLinks(current));
+    if (existing) return setOverlay({ kind: "task", id: existing.id });
+    const option = qualityOptions(source, Date.now()).find(({ kind }) => kind === "review");
+    if (option) createQualityTask(source, option);
+  }
+
+  /** The toast after an agent task is finished offers to create its review. */
+  function finishedMessage(task: Task, timestamp: number): [string, ToastAction?] {
+    const message = "Tarea terminada a las " + clockTime(timestamp) + ".";
+    if (!isAgentTask(task) || task.quality || reviewOf(task, qualityLinks(latestData().tasks))) return [message];
+    return [message + " Revisa lo que hizo el agente.", { label: "Crear revisión", run: () => quickReview(task.id) }];
   }
 
   function track(id: string, action: "start" | "pause" | "finish") {
     const timestamp = Date.now();
-    let message = "";
+    let message: [string, ToastAction?] = [""];
     commit((tasks) => {
       const task = tasks.find((item) => item.id === id);
       if (!task || task.finishedAt !== null) return tasks;
-      if (action === "start") message = startMessage(tasks, task);
-      if (action === "pause") message = "Tarea en pausa. Guardamos tu tiempo.";
-      if (action === "finish") message = "Tarea terminada a las " + clockTime(timestamp) + ".";
+      if (action === "start") message = [startMessage(tasks, task)];
+      if (action === "pause") message = ["Tarea en pausa. Guardamos tu tiempo."];
+      if (action === "finish") message = finishedMessage(task, timestamp);
       return trackTask(tasks, id, action, timestamp);
     }, timestamp);
     setNow(timestamp);
-    if (message) setToast(message);
+    if (message[0]) setToast(...message);
   }
 
   function changeStatus(id: string, status: TaskStatus) {
     const timestamp = Date.now();
-    let message = "";
+    let message: [string, ToastAction?] = [""];
     commit((tasks) => {
       const task = tasks.find((item) => item.id === id);
       if (!task || statusOf(task) === status) return tasks;
-      message = status === "running" ? startMessage(tasks, task) : "Estado: " + statusLabels[status] + ".";
+      message = status === "running" ? [startMessage(tasks, task)] : status === "done" ? finishedMessage(task, timestamp) : ["Estado: " + statusLabels[status] + "."];
       return setTaskStatus(tasks, id, status, timestamp);
     }, timestamp);
     setNow(timestamp);
-    if (message) setToast(message);
+    if (message[0]) setToast(...message);
   }
 
   function updateSubtasks(id: string, change: (subtasks: Subtask[]) => Subtask[]) {
@@ -259,6 +350,8 @@ export default function Workspace() {
     const timestamp = Date.now();
     const created = id ? null : newTask(fields, timestamp);
     const taskId = created?.id ?? id!;
+    const before = latestData().tasks.find((task) => task.id === taskId);
+    registerClient(fields.client);
     commit((tasks) => {
       let next = created ? [created, ...tasks] : tasks.map((task) => task.id === taskId ? { ...task, ...fields } : task);
       if (action !== "save") return trackTask(next, taskId, action, timestamp);
@@ -271,6 +364,8 @@ export default function Workspace() {
     setNow(timestamp);
     setOverlay(null);
     if (created) setFilter("all");
+    const finished = action === "finish" || (status === "done" && before?.finishedAt === null);
+    if (finished && before) return setToast(...finishedMessage({ ...before, ...fields }, timestamp));
     setToast(action === "start" ? "Tarea creada. Cronómetro en marcha." : action === "finish" ? "Tarea terminada a las " + clockTime(timestamp) + "." : id ? "Cambios guardados." : "Tarea añadida.");
   }
 
@@ -293,14 +388,26 @@ export default function Workspace() {
   const editTask = overlay?.kind === "task" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const taskToDelete = overlay?.kind === "delete" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const agent = overlay?.kind === "agent" ? suggestions.find(({ task }) => task.id === overlay.id) : undefined;
+  const qualityTask = overlay?.kind === "quality" ? tasks.find(({ id }) => id === overlay.id) : undefined;
+  const registry = data.settings?.clients ?? {};
+  const clients = allClients(tasks, registry);
+  const links = qualityLinks(tasks);
+  const filteredClient = clientFilter && clientFilter !== NO_CLIENT ? clients.find(({ key }) => key === clientFilter) : undefined;
   const addTask = () => setOverlay({ kind: "task" });
   const openTask = (id: string) => setOverlay({ kind: "task", id });
   const confirmRemoval = (id: string) => setOverlay({ kind: "delete", id });
   const openAgent = (id: string) => setOverlay({ kind: "agent", id });
+  const openQuality = (id: string) => setOverlay({ kind: "quality", id });
+  const editClient = (key?: string) => setOverlay({ kind: "client", key });
+  const taskListProps = {
+    now, filter, setFilter, edit: openTask, track, add: addTask, remove: confirmRemoval, changeStatus, updateSubtasks,
+    links, clients, clientFilter, setClientFilter, quickReview, openQuality,
+  };
   const closeOverlay = () => setOverlay(null);
   const pageDescriptions = {
     resumen: "Organiza tu tiempo y descubre qué puedes delegar a la IA.",
     tareas: "Registra lo que haces y fija una hora meta para terminar.",
+    clientes: "Distingue a tus clientes por color y revisa sus tareas en un solo lugar.",
     paralelo: "Compara tu horario con el de tus agentes de IA.",
     automatizacion: "Encuentra tareas que puedes simplificar con un agente de IA.",
     analisis: "Descubre tus días y horas más productivos, equilibra el tiempo entre clientes y revisa tus metas.",
@@ -310,6 +417,7 @@ export default function Workspace() {
     : cloudStatus === "pending" ? "Guardado local · Sincronización pendiente" : "Guardado local";
 
   return (
+    <ClientsContext.Provider value={registry}>
     <div className="workspace">
       <aside className="sidebar">
         <a href="#resumen" className="brand" aria-label="Pulso, ir al resumen">
@@ -346,6 +454,7 @@ export default function Workspace() {
             </div>
             <div className="page-heading-actions">
               <button className="button secondary note-trigger" onClick={() => setOverlay({ kind: "note" })}><ScanText size={18} />Leer nota</button>
+              {view === "clientes" && <button className="button secondary" onClick={() => editClient()}><Building2 size={18} />Nuevo cliente</button>}
               <button className="button primary new-task" onClick={addTask}><Plus size={19} />Nueva tarea</button>
             </div>
           </div>
@@ -360,7 +469,7 @@ export default function Workspace() {
                 <div className="dashboard-main">
                   <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
                   <ParallelTimeline tasks={tasks} now={now} compact edit={openTask} track={track} />
-                  <TaskList tasks={tasks} now={now} filter={filter} setFilter={setFilter} edit={openTask} track={track} add={addTask} remove={confirmRemoval} changeStatus={changeStatus} updateSubtasks={updateSubtasks} />
+                  <TaskList tasks={tasks} {...taskListProps} />
                 </div>
                 <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} />
               </div>
@@ -369,8 +478,13 @@ export default function Workspace() {
           {view === "tareas" && (
             <div className="tasks-workspace">
               <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
-              <TaskList tasks={tasks} now={now} filter={filter} setFilter={setFilter} edit={openTask} track={track} add={addTask} remove={confirmRemoval} changeStatus={changeStatus} updateSubtasks={updateSubtasks} />
+              <TaskList tasks={tasks} {...taskListProps} />
             </div>
+          )}
+          {view === "clientes" && (
+            <ClientsView tasks={tasks} now={now} registry={registry} links={links} filter={clientFilter} setFilter={setClientFilter} editClient={editClient}>
+              <TaskList tasks={tasks} {...taskListProps} fixedClient />
+            </ClientsView>
           )}
           {view === "paralelo" && <ParallelTimeline tasks={tasks} now={now} edit={openTask} track={track} />}
           {view === "automatizacion" && <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} expanded />}
@@ -380,10 +494,23 @@ export default function Workspace() {
       </div>
 
       {overlay?.kind === "task" && (overlay.id === undefined || editTask) && (
-        <TaskEditor key={editTask?.id ?? "new"} task={editTask} draft={overlay.draft} now={now} clients={clientNames(tasks)} close={closeOverlay}
+        <TaskEditor key={editTask?.id ?? "new"} task={editTask} draft={overlay.draft} now={now} clients={clients.map(({ name }) => name)} close={closeOverlay}
+          defaultClient={editTask ? undefined : filteredClient?.name}
+          improves={editTask?.quality ? tasks.find(({ id }) => id === editTask.quality!.of) : undefined}
+          openTask={openTask} openQuality={editTask && !editTask.quality ? () => openQuality(editTask.id) : undefined}
           save={(fields, action, status, finishedAt) => saveTask(fields, editTask?.id, action, status, finishedAt)}
           remove={editTask ? () => removeTask(editTask.id) : undefined}
         />
+      )}
+      {overlay?.kind === "client" && (
+        <Dialog title={overlay.key === undefined ? "Nuevo cliente" : "Editar cliente"} close={closeOverlay}>
+          <ClientEditor clientKey={overlay.key} tasks={tasks} registry={registry} save={saveClientRecord} remove={deleteClient} close={closeOverlay} />
+        </Dialog>
+      )}
+      {qualityTask && (
+        <Dialog title="Mejorar la calidad" close={closeOverlay}>
+          <QualityPanel task={qualityTask} now={now} links={links} create={(option) => createQualityTask(qualityTask, option)} open={openTask} />
+        </Dialog>
       )}
       {taskToDelete && (
         <Dialog title="Eliminar tarea" close={closeOverlay}>
@@ -400,8 +527,13 @@ export default function Workspace() {
         closeOverlay();
         setToast("Tarea marcada para un agente de IA.");
       }} />}
-      <div className="toast-region" role="status" aria-live="polite">{toast && <div className="toast"><CheckCircle2 size={19} />{toast}</div>}</div>
+      <div className="toast-region" role="status" aria-live="polite">{toast && (
+        <div className="toast"><CheckCircle2 size={19} />{toast.message}
+          {toast.action && <button className="toast-action" onClick={() => { setToastState(null); toast.action!.run(); }}>{toast.action.label}</button>}
+        </div>
+      )}</div>
     </div>
+    </ClientsContext.Provider>
   );
 }
 
@@ -471,7 +603,8 @@ function FocusCard({ task, nextTask, now, track, edit, add }: {
         {task && <button className="focus-more icon-button" aria-label="Editar tarea activa" title="Editar tarea" onClick={() => edit(task.id)}><MoreHorizontal size={21} /></button>}
       </div>
       <h2>{task?.title ?? "Empieza a registrar tu tiempo"}</h2>
-      <p className="focus-category">{task ? taskSubtitle(task) : "Inicia una tarea para ver cuánto tiempo le dedicas."}</p>
+      {task ? <p className="focus-category">{clientOf(task) && <ClientTag name={clientOf(task)!} className="on-dark" />}<span>{taskMeta(task)}</span></p>
+        : <p className="focus-category">Inicia una tarea para ver cuánto tiempo le dedicas.</p>}
       <div className="focus-bottom">
         <div className="focus-stats">
           <div className="focus-duration">
@@ -501,12 +634,21 @@ function FocusCard({ task, nextTask, now, track, edit, add }: {
   );
 }
 
-function TaskList({ tasks, now, filter, setFilter, edit, track, add, remove, changeStatus, updateSubtasks }: {
+function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, remove, changeStatus, updateSubtasks,
+  links, clients, clientFilter, setClientFilter, quickReview, openQuality, fixedClient = false }: {
   tasks: Task[]; now: number; filter: Filter; setFilter: (filter: Filter) => void;
   edit: (id: string) => void; track: Track; add: () => void; remove: (id: string) => void;
   changeStatus: (id: string, status: TaskStatus) => void;
   updateSubtasks: (id: string, change: (subtasks: Subtask[]) => Subtask[]) => void;
+  links: QualityLinks; clients: { key: string; name: string }[]; clientFilter: ClientFilter; setClientFilter: (filter: ClientFilter) => void;
+  quickReview: (id: string) => void; openQuality: (id: string) => void;
+  /** In the client view the client is chosen above the list, so the list shows no client chips. */
+  fixedClient?: boolean;
 }) {
+  const registry = useContext(ClientsContext);
+  const tasks = allTasks.filter((task) => matchesClient(task, clientFilter));
+  const hasUnassigned = allTasks.some((task) => matchesClient(task, NO_CLIENT));
+  const filterName = clientFilter === NO_CLIENT ? "Sin cliente" : clients.find(({ key }) => key === clientFilter)?.name;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const toggleExpanded = (id: string) => setExpanded((current) => {
     const next = new Set(current);
@@ -522,14 +664,24 @@ function TaskList({ tasks, now, filter, setFilter, edit, track, add, remove, cha
   return (
     <section className="task-card card" aria-labelledby="task-heading">
       <div className="task-card-heading">
-        <h2 id="task-heading">Mis tareas</h2>
+        <h2 id="task-heading">{fixedClient && filterName ? "Tareas · " + filterName : "Mis tareas"}</h2>
         <button className="icon-button task-add" onClick={add} title="Añadir tarea" aria-label="Añadir tarea"><Plus size={20} /></button>
       </div>
       <div className="task-filters" aria-label="Filtrar tareas">
         {options.map(({ id, label }) => <button key={id} aria-pressed={filter === id} className={filter === id ? "selected" : ""} onClick={() => setFilter(id)}>{label}{id === "all" && <span>{tasks.length}</span>}</button>)}
       </div>
+      {!fixedClient && clients.length > 0 && (
+        <div className="client-chips" role="group" aria-label="Filtrar por cliente">
+          <button aria-pressed={!clientFilter} onClick={() => setClientFilter("")}>Todos los clientes</button>
+          {clients.map(({ key, name }) => (
+            <button key={key} aria-pressed={clientFilter === key} style={clientStyle(clientInfo(name, registry).color)}
+              onClick={() => setClientFilter(clientFilter === key ? "" : key)}><i aria-hidden="true" />{name}</button>
+          ))}
+          {hasUnassigned && <button aria-pressed={clientFilter === NO_CLIENT} onClick={() => setClientFilter(clientFilter === NO_CLIENT ? "" : NO_CLIENT)}>Sin cliente</button>}
+        </div>
+      )}
       {visible.length === 0 ? (
-        <div className="empty-list"><ListChecks size={25} /><p>{filter === "done" ? "Todavía no has terminado tareas." : filter === "open" ? "No tienes tareas pendientes." : "Añade tu primera tarea para empezar."}</p>{filter !== "done" && <button className="button secondary" onClick={add}><Plus size={16} />Añadir tarea</button>}</div>
+        <div className="empty-list"><ListChecks size={25} /><p>{filter === "done" ? "Todavía no has terminado tareas" + (filterName ? " de este cliente." : ".") : filter === "open" ? "No tienes tareas pendientes" + (filterName ? " de este cliente." : ".") : filterName ? "Este cliente aún no tiene tareas." : "Añade tu primera tarea para empezar."}</p>{filter !== "done" && <button className="button secondary" onClick={add}><Plus size={16} />Añadir tarea</button>}</div>
       ) : (
         <table className="task-table">
           <thead><tr><th scope="col">Tarea</th><th scope="col">Hora meta</th><th scope="col">Estado</th><th scope="col"><span className="sr-only">Acciones</span></th></tr></thead>
@@ -540,12 +692,15 @@ function TaskList({ tasks, now, filter, setFilter, edit, track, add, remove, cha
             const progress = subtaskProgress(task);
             const open = expanded.has(task.id) && progress.total > 0;
             const panelId = "subtasks-" + task.id;
+            const client = clientOf(task);
+            const quality = qualityState(task, links);
             return (
               <Fragment key={task.id}>
-                <tr className={open ? "expanded" : undefined}>
+                <tr className={(open ? "expanded " : "") + (client ? "has-client" : "")} style={client ? clientStyle(clientInfo(client, registry).color) : undefined}>
                   <td>
                     <div className="task-cell">
-                      <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong><small>{taskSubtitle(task)}</small></span></button>
+                      <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong>
+                        <TaskSubtitle task={task}><QualityBadge task={task} state={quality} /></TaskSubtitle></span></button>
                       {progress.total > 0 && (
                         <button className={"subtask-toggle" + (progress.done === progress.total ? " complete" : "")} aria-expanded={open} aria-controls={open ? panelId : undefined}
                           title={open ? "Ocultar subtareas" : "Ver subtareas"} aria-label={progress.done + " de " + progress.total + " subtareas completadas. " + (open ? "Ocultar" : "Ver") + " subtareas de " + task.title}
@@ -559,6 +714,11 @@ function TaskList({ tasks, now, filter, setFilter, edit, track, add, remove, cha
                   <td><StatusSelect task={task} onChange={(next) => changeStatus(task.id, next)} /></td>
                   <td>
                     <div className="row-actions">
+                      {status === "done" && (quality.kind === "unreviewed" ? (
+                        <button className="icon-button row-review" title="Crear revisión" aria-label={"Crear revisión de " + task.title} onClick={() => quickReview(task.id)}><ShieldAlert size={16} /></button>
+                      ) : !task.quality && (
+                        <button className="icon-button row-quality" title="Mejorar la calidad" aria-label={"Mejorar la calidad de " + task.title} onClick={() => openQuality(task.id)}><ShieldCheck size={16} /></button>
+                      ))}
                       {status !== "done" &&
                         <button className={"icon-button row-track " + (status === "running" ? "running" : "")} title={status === "running" ? "Pausar tarea" : status === "paused" ? "Reanudar tarea" : "Iniciar tarea"} aria-label={(status === "running" ? "Pausar " : status === "paused" ? "Reanudar " : "Iniciar ") + task.title} onClick={() => track(task.id, status === "running" ? "pause" : "start")}>
                           {status === "running" ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
@@ -580,6 +740,14 @@ function TaskList({ tasks, now, filter, setFilter, edit, track, add, remove, cha
       )}
     </section>
   );
+}
+
+function QualityBadge({ task, state }: { task: Task; state: ReturnType<typeof qualityState> }) {
+  if (task.quality) return <span className="quality-badge link"><ShieldCheck size={11} aria-hidden="true" />{qualityKinds[task.quality.kind]}</span>;
+  if (state.kind === "unreviewed") return <span className="quality-badge unreviewed"><ShieldAlert size={11} aria-hidden="true" />Sin revisar</span>;
+  if (state.kind === "open") return <span className="quality-badge open"><ShieldCheck size={11} aria-hidden="true" />{state.task.quality?.kind === "review" ? "En revisión" : qualityKinds[state.task.quality!.kind] + " pendiente"}</span>;
+  if (state.kind === "done") return <span className="quality-badge done"><ShieldCheck size={11} aria-hidden="true" />{state.task.quality?.kind === "review" ? "Revisada" : qualityKinds[state.task.quality!.kind] + " hecha"}</span>;
+  return null;
 }
 
 function StatusSelect({ task, onChange }: { task: Task; onChange: (status: TaskStatus) => void }) {
@@ -653,7 +821,7 @@ function Radar({ suggestions, savedMinutes, openAgent, expanded = false }: {
             return (
               <button className="idea" key={idea.task.id} onClick={() => openAgent(idea.task.id)} aria-label={"Ver oportunidad para " + idea.task.title}>
                 <span className={"task-category-icon " + idea.task.category}><Icon size={17} /></span>
-                <span className="idea-text"><strong>{idea.task.title}</strong><small>{idea.agent}</small>{expanded && <span className="idea-detail">{idea.recommendation}</span>}</span>
+                <span className="idea-text"><strong>{idea.task.title}</strong><small>{clientOf(idea.task) && <><ClientDot name={clientOf(idea.task)!} />{clientOf(idea.task)} · </>}{idea.agent}</small>{expanded && <span className="idea-detail">{idea.recommendation}</span>}</span>
                 {idea.savedMinutes !== null && <span className="saving-badge">~{durationLabel(idea.savedMinutes)}</span>}
               </button>
             );
@@ -700,8 +868,10 @@ function matchClient(typed: string, clients: string[]) {
   return clients.find((existing) => existing.toLocaleLowerCase("es") === name.toLocaleLowerCase("es")) ?? name;
 }
 
-function TaskEditor({ task, draft, now, clients, close, save, remove }: {
-  task?: Task; draft?: TaskDraft; now: number; clients: string[]; close: () => void;
+function TaskEditor({ task, draft, now, clients, defaultClient, improves, openTask, openQuality, close, save, remove }: {
+  task?: Task; draft?: TaskDraft; now: number; clients: string[]; defaultClient?: string;
+  /** For a quality task, the task it improves (if it still exists). */
+  improves?: Task; openTask: (id: string) => void; openQuality?: () => void; close: () => void;
   save: (fields: TaskFields, action: SaveAction, status?: TaskStatus, finishedAt?: number) => void; remove?: () => void;
 }) {
   const initialStatus = task ? statusOf(task) : "pending";
@@ -714,7 +884,8 @@ function TaskEditor({ task, draft, now, clients, close, save, remove }: {
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
   const [title, setTitle] = useState(task?.title ?? draft?.title ?? "");
   const [description, setDescription] = useState(task?.description ?? draft?.description ?? "");
-  const [client, setClient] = useState(task ? clientOf(task) ?? "" : "");
+  const [client, setClient] = useState(task ? clientOf(task) ?? "" : defaultClient ?? "");
+  const typedClient = cleanClientName(client);
   const [category, setCategory] = useState<Category>(task?.category ?? "focus");
   const [execution, setExecution] = useState<Execution>(task?.execution ?? "personal");
   const [schedule, setSchedule] = useState(task?.plannedStart != null ? localInput(task.plannedStart) : "");
@@ -780,7 +951,12 @@ function TaskEditor({ task, draft, now, clients, close, save, remove }: {
     <Dialog title={task ? "Editar tarea" : "Nueva tarea"} close={close}>
       <form className="task-form" onSubmit={onSubmit}>
         <label>Nombre de la tarea<input autoFocus required maxLength={100} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Ej. Preparar el informe de la semana" /></label>
-        <label>Cliente <span className="optional">(opcional)</span>
+        {task?.quality && (
+          <p className="quality-origin"><ShieldCheck size={15} aria-hidden="true" />{qualityKinds[task.quality.kind]} de {improves
+            ? <button type="button" className="link-button" onClick={() => openTask(improves.id)}>«{improves.title}»</button>
+            : "una tarea eliminada"}</p>
+        )}
+        <label>Cliente <span className="optional">(opcional)</span>{typedClient && <ClientTag name={matchClient(typedClient, clients)!} className="editor-client" />}
           <input list="client-options" maxLength={CLIENT_NAME_LIMIT} value={client} onChange={(event) => setClient(event.target.value)}
             placeholder={clients.length ? "Elige uno o escribe un cliente nuevo" : "Ej. Acme"} autoComplete="off" />
           <datalist id="client-options">{clients.map((name) => <option key={name} value={name} />)}</datalist>
@@ -851,6 +1027,7 @@ function TaskEditor({ task, draft, now, clients, close, save, remove }: {
         ) : (
           <div className="dialog-footer editor-footer">
             {remove && <button type="button" className="button delete-task" onClick={() => setConfirmDelete(true)}><Trash2 size={17} />Eliminar tarea</button>}
+            {openQuality && <button type="button" className="button secondary" onClick={openQuality}><ShieldCheck size={16} />Mejorar calidad</button>}
             <button type="submit" className="button primary">{task ? "Guardar cambios" : "Guardar tarea"}</button>
             {task?.finishedAt === null && status !== "done" && <button type="submit" value="finish" className="button secondary">Guardar y terminar</button>}
             {!task && <button type="submit" value="start" className="button secondary"><Play size={15} />Guardar e iniciar</button>}
