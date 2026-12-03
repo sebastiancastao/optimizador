@@ -97,3 +97,8 @@
   .client-grid { gap: 10px; }
   .task-table tr.has-client td:first-child { box-shadow: inset 2px 0 0 var(--client); }
 }
+
+/* A form field with a shortcut button beside it, such as "Ahora" for the planned start. */
+.field-with-action > div { display: flex; align-items: stretch; gap: 8px; margin-top: 4px; }
+.task-form .field-with-action input { flex: 1; margin-top: 0; }
+.field-with-action .button { min-height: 40px; padding: 0 12px; }

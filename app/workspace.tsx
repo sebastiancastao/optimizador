@@ -1011,7 +1011,13 @@ function TaskEditor({ task, draft, now, clients, defaultClient, improves, openTa
           <label>Hora meta <span className="optional">(opcional)</span><input type="time" value={time} onChange={(event) => setTime(event.target.value)} /></label>
           <label>Fecha de la meta<input type="date" required={Boolean(time)} value={date} onChange={(event) => setDate(event.target.value)} /></label>
         </div>
-        <label>Inicio previsto <span className="optional">(opcional)</span><input type="datetime-local" value={schedule} onChange={(event) => setSchedule(event.target.value)} /></label>
+        <div className="field-with-action">
+          <label htmlFor="planned-start">Inicio previsto <span className="optional">(opcional)</span></label>
+          <div>
+            <input id="planned-start" type="datetime-local" value={schedule} onChange={(event) => setSchedule(event.target.value)} />
+            <button type="button" className="button secondary" onClick={() => setSchedule(localInput(Date.now()))}><Clock3 size={15} />Ahora</button>
+          </div>
+        </div>
         <div className="form-hint">Zona horaria de Bogotá (UTC−5)</div>
         <label className="checkbox-field"><input type="checkbox" checked={recurring} onChange={(event) => setRecurring(event.target.checked)} />Es una tarea recurrente</label>
         {task && (task.startedAt !== null || task.finishedAt !== null) && (
