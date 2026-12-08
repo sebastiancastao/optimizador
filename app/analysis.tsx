@@ -2,11 +2,14 @@
 
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock3, History, Target } from "lucide-react";
 import { Fragment, useState } from "react";
+import { ActionBreakdown, RepeatedActions } from "./action-analysis";
+import { actionsPayload, breakdown, repeatedActions, tasksInPeriod } from "./actions";
+import AIPanel from "./ai-panel";
 import { TaskSubtitle } from "./client-ui";
 import { ClientBalanceCard, HourChart, ProductivityMetrics, WeekdayChart } from "./insights";
 import { type Period, productivity } from "./productivity";
 import {
-  dayKey, durationLabel, fromLocalTime, goalLabel, type StatusChange, statusHistory, statusLabels, type Task,
+  dayKey, durationLabel, fromLocalTime, goalLabel, type StatusChange, statusHistory, statusLabels, statusOf, type Task,
   type ClientTargets,
 } from "./tasks";
 
@@ -86,6 +89,13 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
   const averageMargin = average(onTime.map(({ delta }) => -delta));
   const overdue = rows.filter(({ outcome }) => outcome === "overdue").length;
   const withoutGoal = tasks.filter((task) => task.goal === null).length;
+  const period = periodFor(range, now);
+  const periodTasks = tasksInPeriod(tasks, period, now);
+  const byType = breakdown(periodTasks, period, now, "type");
+  const byCategory = breakdown(periodTasks, period, now, "category");
+  const repeated = repeatedActions(periodTasks, period, now);
+  const rangeLabel = ranges.find(({ id }) => id === range)!.label;
+  const signature = range + JSON.stringify(periodTasks.map((task) => [task.id, task.title, statusOf(task), task.goal, task.effort, task.client, task.recurring]));
 
   const statistics = [
     { icon: Target, tone: "indigo", name: "Terminadas a tiempo", value: finished.length ? Math.round(onTime.length / finished.length * 100) + "%" : "—", detail: onTime.length + " de " + finished.length + " terminadas con meta" },
@@ -109,6 +119,16 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
 
       <h2 className="analysis-section-title">Clientes</h2>
       <ClientBalanceCard tasks={tasks} data={insight} targets={clientTargets} saveTargets={saveClientTargets} edit={edit} start={start} />
+
+      <h2 className="analysis-section-title">Acciones</h2>
+      <AIPanel kind="actions" cacheKey={"actions:" + range} title="Análisis de acciones con IA"
+        description={"ChatGPT revisa tus tipos de acción y acciones repetidas (" + rangeLabel.toLocaleLowerCase("es") + ") y te dice qué automatizar, agrupar o reprogramar."}
+        build={() => actionsPayload(range === "today" ? "hoy" : range === "all" ? "todo el historial" : "últimos " + rangeLabel, insight, byType, byCategory, repeated,
+          { finished: finished.length, onTime: onTime.length, overdue })}
+        signature={signature} tasks={tasks} now={now} open={edit} minutesLabel="Ahorro por semana"
+        empty={periodTasks.length ? undefined : "No hay tareas en este periodo para analizar."} />
+      <ActionBreakdown byType={byType} byCategory={byCategory} />
+      <RepeatedActions actions={repeated} period={period} now={now} edit={edit} start={start} />
 
       <h2 className="analysis-section-title">Cumplimiento de la hora meta</h2>
       <section className="metrics" aria-label="Indicadores de cumplimiento">

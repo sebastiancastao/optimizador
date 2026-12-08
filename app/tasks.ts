@@ -409,7 +409,7 @@ const templates: AgentTemplate[] = [
   },
 ];
 
-const recurringTemplate: AgentTemplate = {
+export const recurringTemplate: AgentTemplate = {
   keywords: /$^/,
   agent: "Agente de procesos",
   recommendation: "Convierte los pasos repetidos en una plantilla reutilizable.",

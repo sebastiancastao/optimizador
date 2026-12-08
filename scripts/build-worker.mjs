@@ -26,12 +26,14 @@ const assets = await Promise.all(files.filter((entry) => entry.isFile()).map(asy
 }));
 if (!assets.some(([path]) => path === "/index.html")) throw new Error("Missing Next.js export");
 
-const api = await readFile("worker/workspace-api.mjs", "utf8");
+// Both APIs are inlined into one module; their top-level names must not clash.
+const api = await readFile("worker/workspace-api.mjs", "utf8") + "\n" + await readFile("worker/ai-api.mjs", "utf8");
 const server = api + "\nconst assets = new Map(" + JSON.stringify(assets) + ");\n" + String.raw`
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (path === "/api/workspace") return workspaceApi(request, env);
+    if (path === "/api/ai") return aiApi(request, env);
     if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
     const match = assets.get(path === "/" ? "/index.html" : path);
     const asset = match ?? assets.get("/404.html");

@@ -12,12 +12,15 @@ function intervalLabel(range: Session, day: number) {
   return clockTime(range.start) + " a " + (range.end === day + timelineDay ? "24:00" : clockTime(range.end));
 }
 
-export default function ParallelTimeline({ tasks, now, compact = false, edit, track }: {
-  tasks: Task[]; now: number; compact?: boolean; edit: (id: string) => void; track: Track;
+export default function ParallelTimeline({ tasks, now, compact = false, date: fixedDate, edit, track }: {
+  tasks: Task[]; now: number; compact?: boolean;
+  /** Shows this day instead of letting the timeline pick one (the summary passes the day being viewed). */
+  date?: string;
+  edit: (id: string) => void; track: Track;
 }) {
   const [selectedDate, setSelectedDate] = useState("");
   const today = dayKey(now);
-  const date = selectedDate || today;
+  const date = fixedDate ?? (selectedDate || today);
   const model = buildTimeline(tasks, date, now, compact);
   const agentCount = tasks.filter((task) => isAgentTask(task) && task.runningSince !== null).length;
   const awaitingSchedule = model.unscheduled.filter((task) => isAgentTask(task));

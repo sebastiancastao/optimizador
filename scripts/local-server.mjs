@@ -55,6 +55,12 @@ export function serve(handler, { port, publicOrigin }) {
   return server;
 }
 
+export function describeAI() {
+  return process.env.OPENAI_API_KEY
+    ? `ChatGPT (OpenAI API): on, model ${process.env.OPENAI_MODEL || "gpt-5-mini"}`
+    : "ChatGPT (OpenAI API): off (set OPENAI_API_KEY in .env)";
+}
+
 export function describeSync() {
   const configured = process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY;
   return configured

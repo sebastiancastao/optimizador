@@ -14,6 +14,8 @@ import {
 } from "./clients";
 import ClientsView, { ClientEditor } from "./clients-view";
 import { acceptUpload, changeSettings, type CloudStatus, queueChanges, syncWorkspace } from "./cloud";
+import { DAY, dayHeading, dayWord, focusOnDay, tasksForDay } from "./day";
+import { DayNav, DayOverview, type DayScope } from "./day-nav";
 import HandwritingReader from "./handwriting-reader";
 import type { TaskDraft } from "./handwriting";
 import ParallelTimeline from "./parallel-timeline";
@@ -21,7 +23,7 @@ import { type QualityLinks, qualityLinks, type QualityOption, qualityOptions, qu
 import QualityPanel from "./quality-dialog";
 import {
   agentPrompt, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientOf, clockTime, dayKey, durationLabel, elapsed,
-  type Execution, focusTime, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
+  type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
   opportunitiesFor, qualityKinds, recordStatusChanges, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
   subtaskProgress, type Task, type TaskFields, type TaskStatus, taskMeta, tasksToPause, timeAfter, timerLabel, trackTask, type WorkspaceData, type WorkspaceSettings,
 } from "./tasks";
@@ -92,6 +94,9 @@ export default function Workspace() {
   const [toast, setToastState] = useState<{ message: string; action?: ToastAction } | null>(null);
   const setToast: Notify = useCallback((message, action) => setToastState(message ? { message, action } : null), []);
   const [clientFilter, setClientFilter] = useState<ClientFilter>("");
+  /** The day shown in Resumen and Mis tareas; empty means today, so it follows the clock past midnight. */
+  const [selectedDay, setSelectedDay] = useState("");
+  const [dayScope, setDayScope] = useState<DayScope>("day");
   const [storageError, setStorageError] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>("local");
   const hasActiveTask = data.tasks.some((task) => task.runningSince !== null);
@@ -385,6 +390,11 @@ export default function Workspace() {
   const suggestions = opportunitiesFor(tasks, now);
   const savedMinutes = suggestions.reduce((sum, { savedMinutes }) => sum + (savedMinutes ?? 0), 0);
   const currentView = navigation.find(({ id }) => id === view)!;
+  const today = dayKey(now);
+  const date = selectedDay || today;
+  const chooseDay = (day: string) => setSelectedDay(day === today ? "" : day);
+  const dayTasks = tasksForDay(tasks, date, now);
+  const dayListTitle = dayHeading("Tareas", date, now);
   const editTask = overlay?.kind === "task" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const taskToDelete = overlay?.kind === "delete" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const agent = overlay?.kind === "agent" ? suggestions.find(({ task }) => task.id === overlay.id) : undefined;
@@ -449,7 +459,7 @@ export default function Workspace() {
         <main className="content">
           <div className="page-heading">
             <div>
-              <h1>{view === "resumen" ? "Resumen de hoy" : currentView.label}</h1>
+              <h1>{view === "resumen" ? dayHeading("Resumen", date, now) : currentView.label}</h1>
               <p>{pageDescriptions[view]}</p>
             </div>
             <div className="page-heading-actions">
@@ -464,12 +474,14 @@ export default function Workspace() {
 
           {view === "resumen" && (
             <>
-              <Metrics tasks={tasks} now={now} savedMinutes={savedMinutes} suggestionCount={suggestions.length} />
+              <DayNav date={date} now={now} tasks={tasks} setDate={chooseDay} />
+              <Metrics tasks={tasks} dayTasks={dayTasks} date={date} now={now} savedMinutes={savedMinutes} suggestionCount={suggestions.length} />
               <div className="dashboard-grid">
                 <div className="dashboard-main">
-                  <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
-                  <ParallelTimeline tasks={tasks} now={now} compact edit={openTask} track={track} />
-                  <TaskList tasks={tasks} {...taskListProps} />
+                  {date === today && <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />}
+                  <DayOverview tasks={tasks} dayTasks={dayTasks} date={date} now={now} edit={openTask} />
+                  <ParallelTimeline tasks={tasks} now={now} date={date} compact edit={openTask} track={track} />
+                  <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} />
                 </div>
                 <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} />
               </div>
@@ -477,8 +489,11 @@ export default function Workspace() {
           )}
           {view === "tareas" && (
             <div className="tasks-workspace">
+              <DayNav date={date} now={now} tasks={tasks} setDate={chooseDay} scope={dayScope} setScope={setDayScope} />
               <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
-              <TaskList tasks={tasks} {...taskListProps} />
+              {dayScope === "day"
+                ? <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} />
+                : <TaskList tasks={tasks} {...taskListProps} />}
             </div>
           )}
           {view === "clientes" && (
@@ -496,6 +511,7 @@ export default function Workspace() {
       {overlay?.kind === "task" && (overlay.id === undefined || editTask) && (
         <TaskEditor key={editTask?.id ?? "new"} task={editTask} draft={overlay.draft} now={now} clients={clients.map(({ name }) => name)} close={closeOverlay}
           defaultClient={editTask ? undefined : filteredClient?.name}
+          defaultDate={!editTask && date !== today && (view === "resumen" || (view === "tareas" && dayScope === "day")) ? date : undefined}
           improves={editTask?.quality ? tasks.find(({ id }) => id === editTask.quality!.of) : undefined}
           openTask={openTask} openQuality={editTask && !editTask.quality ? () => openQuality(editTask.id) : undefined}
           save={(fields, action, status, finishedAt) => saveTask(fields, editTask?.id, action, status, finishedAt)}
@@ -537,20 +553,20 @@ export default function Workspace() {
   );
 }
 
-function Metrics({ tasks, now, savedMinutes, suggestionCount }: { tasks: Task[]; now: number; savedMinutes: number; suggestionCount: number }) {
-  const today = dayKey(now);
-  const midnight = fromLocalTime(today);
-  const completed = tasks.filter((task) => task.finishedAt !== null && dayKey(task.finishedAt) === today);
-  const daily = tasks.filter((task) =>
-    [task.createdAt, task.finishedAt, task.startedAt, task.goal].some((date) => date !== null && dayKey(date) === today) ||
-    elapsed(task, now, midnight) > 0,
-  );
-  const time = Math.floor(focusTime(tasks, now, midnight) / minute);
+function Metrics({ tasks, dayTasks, date, now, savedMinutes, suggestionCount }: {
+  tasks: Task[]; dayTasks: Task[]; date: string; now: number; savedMinutes: number; suggestionCount: number;
+}) {
+  const midnight = fromLocalTime(date);
+  const word = dayWord(date, now);
+  const completed = dayTasks.filter((task) => task.finishedAt !== null && task.finishedAt >= midnight && task.finishedAt < midnight + DAY);
+  // Tasks finished on another day are listed for context but do not count towards this day's total.
+  const daily = dayTasks.filter((task) => task.finishedAt === null || completed.includes(task));
+  const time = Math.floor(focusOnDay(tasks, date, now) / minute);
   const withGoal = completed.filter((task) => task.goal !== null);
   const onTime = withGoal.filter((task) => task.finishedAt! <= task.goal!).length;
   const statistics = [
-    { icon: Clock3, tone: "indigo", name: "Tiempo de enfoque", value: durationLabel(time), detail: "Registrado hoy" },
-    { icon: CheckCircle2, tone: "mint", name: "Completadas hoy", value: <>{completed.length}<span className="metric-total"> / {daily.length}</span></>, detail: "Tareas del día" },
+    { icon: Clock3, tone: "indigo", name: "Tiempo de enfoque", value: durationLabel(time), detail: "Registrado " + word },
+    { icon: CheckCircle2, tone: "mint", name: word === "hoy" ? "Completadas hoy" : "Completadas", value: <>{completed.length}<span className="metric-total"> / {daily.length}</span></>, detail: "Tareas " + (word.startsWith("el ") ? "de ese día" : "de " + word) },
     { icon: Target, tone: "amber", name: "Metas a tiempo", value: withGoal.length ? Math.round(onTime / withGoal.length * 100) + "%" : "—", detail: "De las completadas con meta" },
     { icon: Zap, tone: "violet", name: "Ahorro potencial", value: durationLabel(savedMinutes), detail: suggestionCount === 1 ? "1 oportunidad detectada" : suggestionCount + " oportunidades detectadas" },
   ];
@@ -635,7 +651,7 @@ function FocusCard({ task, nextTask, now, track, edit, add }: {
 }
 
 function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, remove, changeStatus, updateSubtasks,
-  links, clients, clientFilter, setClientFilter, quickReview, openQuality, fixedClient = false }: {
+  links, clients, clientFilter, setClientFilter, quickReview, openQuality, fixedClient = false, title, emptyText }: {
   tasks: Task[]; now: number; filter: Filter; setFilter: (filter: Filter) => void;
   edit: (id: string) => void; track: Track; add: () => void; remove: (id: string) => void;
   changeStatus: (id: string, status: TaskStatus) => void;
@@ -644,6 +660,10 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
   quickReview: (id: string) => void; openQuality: (id: string) => void;
   /** In the client view the client is chosen above the list, so the list shows no client chips. */
   fixedClient?: boolean;
+  /** Heading of the list, e.g. "Tareas de hoy". */
+  title?: string;
+  /** Shown when the list has no tasks at all, instead of the first-task hint. */
+  emptyText?: string;
 }) {
   const registry = useContext(ClientsContext);
   const tasks = allTasks.filter((task) => matchesClient(task, clientFilter));
@@ -656,15 +676,17 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
     return next;
   });
   const order = { running: 0, paused: 1, pending: 2, done: 3 };
+  // Open tasks come by their goal (or planned start), so the list reads as the agenda; finished ones newest first.
+  const due = (task: Task) => task.goal ?? task.plannedStart ?? Infinity;
   const visible = tasks.filter((task) => filter === "all" || (filter === "done" ? task.finishedAt !== null : task.finishedAt === null))
-    .sort((a, b) => order[statusOf(a)] - order[statusOf(b)] || (b.finishedAt ?? 0) - (a.finishedAt ?? 0));
+    .sort((a, b) => order[statusOf(a)] - order[statusOf(b)] || (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || Math.sign(due(a) - due(b) || 0));
   const options = [
     { id: "all", label: "Todas" }, { id: "open", label: "Pendientes" }, { id: "done", label: "Terminadas" },
   ] as const;
   return (
     <section className="task-card card" aria-labelledby="task-heading">
       <div className="task-card-heading">
-        <h2 id="task-heading">{fixedClient && filterName ? "Tareas · " + filterName : "Mis tareas"}</h2>
+        <h2 id="task-heading">{fixedClient && filterName ? "Tareas · " + filterName : title ?? "Mis tareas"}</h2>
         <button className="icon-button task-add" onClick={add} title="Añadir tarea" aria-label="Añadir tarea"><Plus size={20} /></button>
       </div>
       <div className="task-filters" aria-label="Filtrar tareas">
@@ -681,7 +703,7 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
         </div>
       )}
       {visible.length === 0 ? (
-        <div className="empty-list"><ListChecks size={25} /><p>{filter === "done" ? "Todavía no has terminado tareas" + (filterName ? " de este cliente." : ".") : filter === "open" ? "No tienes tareas pendientes" + (filterName ? " de este cliente." : ".") : filterName ? "Este cliente aún no tiene tareas." : "Añade tu primera tarea para empezar."}</p>{filter !== "done" && <button className="button secondary" onClick={add}><Plus size={16} />Añadir tarea</button>}</div>
+        <div className="empty-list"><ListChecks size={25} /><p>{filter === "done" ? "Todavía no has terminado tareas" + (filterName ? " de este cliente." : ".") : filter === "open" ? "No tienes tareas pendientes" + (filterName ? " de este cliente." : ".") : filterName ? "Este cliente aún no tiene tareas." : emptyText ?? "Añade tu primera tarea para empezar."}</p>{filter !== "done" && <button className="button secondary" onClick={add}><Plus size={16} />Añadir tarea</button>}</div>
       ) : (
         <table className="task-table">
           <thead><tr><th scope="col">Tarea</th><th scope="col">Hora meta</th><th scope="col">Estado</th><th scope="col"><span className="sr-only">Acciones</span></th></tr></thead>
@@ -868,8 +890,10 @@ function matchClient(typed: string, clients: string[]) {
   return clients.find((existing) => existing.toLocaleLowerCase("es") === name.toLocaleLowerCase("es")) ?? name;
 }
 
-function TaskEditor({ task, draft, now, clients, defaultClient, improves, openTask, openQuality, close, save, remove }: {
+function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, improves, openTask, openQuality, close, save, remove }: {
   task?: Task; draft?: TaskDraft; now: number; clients: string[]; defaultClient?: string;
+  /** For a new task, the goal date to suggest (the day being viewed). */
+  defaultDate?: string;
   /** For a quality task, the task it improves (if it still exists). */
   improves?: Task; openTask: (id: string) => void; openQuality?: () => void; close: () => void;
   save: (fields: TaskFields, action: SaveAction, status?: TaskStatus, finishedAt?: number) => void; remove?: () => void;
@@ -890,7 +914,7 @@ function TaskEditor({ task, draft, now, clients, defaultClient, improves, openTa
   const [execution, setExecution] = useState<Execution>(task?.execution ?? "personal");
   const [schedule, setSchedule] = useState(task?.plannedStart != null ? localInput(task.plannedStart) : "");
   const [time, setTime] = useState(task?.goal != null ? clockTime(task.goal) : "");
-  const [date, setDate] = useState(task?.goal != null ? dayKey(task.goal) : dayKey(now));
+  const [date, setDate] = useState(task?.goal != null ? dayKey(task.goal) : defaultDate ?? dayKey(now));
   const [effort, setEffort] = useState(task?.effort?.toString() ?? "");
   const [recurring, setRecurring] = useState(task?.recurring ?? false);
   const [confirmDelete, setConfirmDelete] = useState(false);

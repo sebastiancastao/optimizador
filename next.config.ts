@@ -9,12 +9,15 @@ const base: NextConfig = {
 export default function config(phase: string): NextConfig {
   if (phase !== PHASE_DEVELOPMENT_SERVER) return { ...base, output: "export" };
 
-  // In development, scripts/dev.mjs runs the workspace API (with .env loaded) on PULSO_API_PORT.
+  // In development, scripts/dev.mjs runs the workspace and AI APIs (with .env loaded) on PULSO_API_PORT.
   const apiPort = process.env.PULSO_API_PORT || "8787";
   return {
     ...base,
     async rewrites() {
-      return [{ source: "/api/workspace", destination: `http://127.0.0.1:${apiPort}/api/workspace` }];
+      return [
+        { source: "/api/workspace", destination: `http://127.0.0.1:${apiPort}/api/workspace` },
+        { source: "/api/ai", destination: `http://127.0.0.1:${apiPort}/api/ai` },
+      ];
     },
   };
 }

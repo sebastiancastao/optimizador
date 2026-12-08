@@ -1,0 +1,121 @@
+"use client";
+
+import { AlertTriangle, ArrowRight, CheckCircle2, Info, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { type AIEntry, type AIKind, cachedInsight, requestInsight, signatureOf } from "./ai";
+import { durationLabel, goalLabel, type Task } from "./tasks";
+
+const toneIcons = { positive: CheckCircle2, warning: AlertTriangle, neutral: Info };
+
+/**
+ * A card that asks ChatGPT about some data and shows the answer.
+ * build() is only called on request; signature should change when the answer would.
+ */
+export default function AIPanel({ kind, cacheKey, title, description, build, signature, tasks, now, open, minutesLabel, compact = false, empty }: {
+  kind: AIKind; cacheKey: string; title: string; description: string;
+  build: () => object; signature: string; tasks: Task[]; now: number; open: (id: string) => void;
+  /** How to read the minutes of a recommended action, e.g. "Tiempo sugerido". */
+  minutesLabel: string;
+  compact?: boolean;
+  /** When set, there is nothing to analyze yet and this explains why. */
+  empty?: string;
+}) {
+  const [entry, setEntry] = useState<AIEntry | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+  const hashed = signatureOf(signature);
+
+  useEffect(() => {
+    setEntry(cachedInsight(cacheKey));
+    setError("");
+    return () => request.current?.abort();
+  }, [cacheKey]);
+
+  async function generate() {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setError("");
+    const reply = await requestInsight(kind, cacheKey, build(), hashed, controller.signal);
+    if (controller.signal.aborted) return;
+    setLoading(false);
+    if ("entry" in reply) setEntry(reply.entry);
+    else setError(reply.error);
+  }
+
+  const known = new Map(tasks.map((task) => [task.id, task]));
+  const stale = entry !== null && entry.signature !== hashed;
+  const headingId = "ai-heading-" + kind;
+
+  return (
+    <section className={"card ai-panel" + (compact ? " compact" : "")} aria-labelledby={headingId} aria-busy={loading}>
+      <div className="ai-panel-heading">
+        <span className="icon-tile violet"><Sparkles size={18} /></span>
+        <div>
+          <h2 id={headingId}>{title}</h2>
+          <p>{description}</p>
+        </div>
+        <button className={"button " + (entry ? "secondary" : "primary")} onClick={generate} disabled={loading || Boolean(empty)}>
+          {loading ? <Loader2 size={16} className="spin" /> : entry ? <RefreshCw size={15} /> : <Sparkles size={16} />}
+          {loading ? "Analizando…" : entry ? "Actualizar" : "Analizar con IA"}
+        </button>
+      </div>
+
+      {error && <p className="ai-error" role="alert"><AlertTriangle size={15} aria-hidden="true" />{error}</p>}
+      {empty && !entry && <p className="ai-empty">{empty}</p>}
+      {!empty && !entry && !error && !loading && (
+        <p className="ai-empty">ChatGPT revisará estos datos y te dará conclusiones y próximos pasos. Los datos de tus tareas se envían a OpenAI solo cuando pulsas el botón.</p>
+      )}
+      {loading && !entry && <div className="ai-skeleton" aria-hidden="true"><i /><i /><i /></div>}
+
+      {entry && (
+        <div className={"ai-result" + (loading ? " loading" : "")}>
+          {stale && !loading && <p className="ai-stale"><Info size={14} aria-hidden="true" />Tus datos cambiaron desde este análisis. Pulsa «Actualizar» para rehacerlo.</p>}
+          <p className="ai-headline">{entry.result.headline}</p>
+          {entry.result.summary && <p className="ai-summary">{entry.result.summary}</p>}
+          {entry.result.insights.length > 0 && (
+            <ul className="ai-insights">
+              {entry.result.insights.map((insight, index) => {
+                const Icon = toneIcons[insight.tone];
+                return (
+                  <li key={index} className={insight.tone}>
+                    <Icon size={15} aria-hidden="true" />
+                    <span><strong>{insight.title}</strong>{insight.detail && <> {insight.detail}</>}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {entry.result.actions.length > 0 && (
+            <>
+              <h3 className="ai-subtitle">Próximos pasos</h3>
+              <ol className="ai-actions">
+                {entry.result.actions.map((action, index) => {
+                  const task = action.taskId ? known.get(action.taskId) : undefined;
+                  return (
+                    <li key={index}>
+                      <span className="ai-step" aria-hidden="true">{index + 1}</span>
+                      <span className="ai-action-text">
+                        <strong>{action.title}</strong>
+                        {action.detail && <span>{action.detail}</span>}
+                        {(task || action.minutes !== null) && (
+                          <span className="ai-action-meta">
+                            {action.minutes !== null && <small>{minutesLabel}: {durationLabel(action.minutes)}</small>}
+                            {task && <button className="link-button" onClick={() => open(task.id)}>{task.title}<ArrowRight size={12} aria-hidden="true" /></button>}
+                          </span>
+                        )}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ol>
+            </>
+          )}
+          <p className="ai-footnote">Generado con ChatGPT{entry.model ? " (" + entry.model + ")" : ""} · {goalLabel(entry.at, now)}. Revisa las recomendaciones antes de actuar.</p>
+        </div>
+      )}
+    </section>
+  );
+}
