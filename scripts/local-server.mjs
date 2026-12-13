@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
+import { aiDefaultModel } from "../worker/ai-api.mjs";
 
 const maxBody = 4_000_000;
 const skippedHeaders = new Set(["host", "connection", "keep-alive", "transfer-encoding", "upgrade", "oai-authenticated-user-id"]);
@@ -57,7 +58,7 @@ export function serve(handler, { port, publicOrigin }) {
 
 export function describeAI() {
   return process.env.OPENAI_API_KEY
-    ? `ChatGPT (OpenAI API): on, model ${process.env.OPENAI_MODEL || "gpt-5-mini"}`
+    ? `ChatGPT (OpenAI API): on, model ${process.env.OPENAI_MODEL || aiDefaultModel}`
     : "ChatGPT (OpenAI API): off (set OPENAI_API_KEY in .env)";
 }
 

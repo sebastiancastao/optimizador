@@ -1,7 +1,7 @@
 // POST /api/ai: asks the OpenAI API (ChatGPT models) for insights about the data the page sends.
 // The key stays on the server (OPENAI_API_KEY); the browser never sees it.
 const aiBodyLimit = 150_000;
-const aiDefaultModel = "gpt-5-mini";
+export const aiDefaultModel = "gpt-6-luna";
 const aiRateWindow = 10 * 60_000;
 const aiRateLimit = 20;
 const aiRecentCalls = new Map();
@@ -39,6 +39,16 @@ const aiKinds = {
     "insights: de 3 a 5 hallazgos con cifras de los datos (tone «warning», «positive» o «neutral»).",
     "actions: de 3 a 5 recomendaciones concretas ordenadas por impacto. Si se refiere a una tarea, pon su id en taskId; si no, null.",
     "En minutes pon el ahorro estimado en minutos por semana, o null si no se puede estimar.",
+  ].join("\n"),
+  system: [
+    aiCommon,
+    "Construye un modelo de pensamiento sistémico del conjunto de tareas. Interpreta la intención, los insumos, los resultados y los pasos pendientes de cada una. Incluye trabajo personal, revisiones y mejoras.",
+    "En headline resume el principal punto de intervención. En summary explica qué objetivos comparten, cómo se influyen y qué información falta. Si totalEnPeriodo supera la muestra, limita tus conclusiones a las tareas recibidas.",
+    "En insights señala hasta 3 cuellos de botella, demoras o efectos secundarios con evidencia concreta. Considera carga compartida, recurrencias y revisión humana. Un premio expresa una preferencia, no prioridad ni impacto probado. No asignes puntos.",
+    "En system.relations propone hasta 6 relaciones concretas entre tareas distintas. Usa fromId y toId exactos. unblocks si terminar la primera habilitaría la segunda, improves si mejoraría su resultado, competes si compiten por un recurso limitado. En reason explica el mecanismo y la pista observada. No repitas los vínculos ya registrados en mejora.de.",
+    "En system.loops identifica hasta 2 posibles ciclos de retroalimentación reales, no simples secuencias. Usa reinforcing si el cambio inicial se amplifica o balancing si se contrarresta. En steps escribe 2 a 5 cambios breves y direccionales, de modo que el último afecte al primero. En evidence explica ese retorno, el posible desfase y la evidencia de las tareas de taskIds. En indicator indica qué observar para comprobarlo.",
+    "Trata las conexiones y ciclos inferidos como hipótesis. Compartir cliente o categoría no basta. Si falta sustento devuelve listas vacías y explica qué dato ayudaría. No fuerces relaciones entre ámbitos independientes.",
+    "En actions propone hasta 3 experimentos por orden de impacto. Indica la acción mínima, el efecto esperado y cómo comprobarlo. Usa taskId de la tarea que permita empezar y minutes sugeridos, o null si no aplica. En los textos usa nombres de tareas, nunca identificadores internos.",
   ].join("\n"),
 };
 
@@ -79,9 +89,60 @@ const aiSchema = {
   },
 };
 
+const aiObject = (properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
+const aiRelationKinds = ["unblocks", "improves", "competes"];
+const aiLoopKinds = ["reinforcing", "balancing"];
+const aiString = { type: "string" };
+const aiSystemSchema = aiObject({
+  ...aiSchema.properties,
+  system: aiObject({
+    relations: {
+      type: "array",
+      items: aiObject({ fromId: aiString, toId: aiString, kind: { type: "string", enum: aiRelationKinds }, reason: aiString }),
+    },
+    loops: {
+      type: "array",
+      items: aiObject({
+        kind: { type: "string", enum: aiLoopKinds },
+        steps: { type: "array", items: aiString },
+        evidence: aiString,
+        taskIds: { type: "array", items: aiString },
+        indicator: aiString,
+      }),
+    },
+  }),
+});
+
 const aiText = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
 
-function aiResultFrom(value) {
+// A structured answer can still refer to a task the user never sent.
+function aiSystemFrom(system, tasks) {
+  if (!Array.isArray(system?.relations) || !Array.isArray(system.loops)) return null;
+  const pairs = new Set();
+  const relations = system.relations.flatMap((item) => {
+    const { fromId, toId, kind } = item ?? {};
+    const reason = aiText(item?.reason, 400);
+    if (!reason || !aiRelationKinds.includes(kind) || fromId === toId || !tasks.has(fromId) || !tasks.has(toId)) return [];
+    if (tasks.get(fromId).mejora?.de === toId) return [];
+    const pair = fromId + ":" + toId;
+    if (pairs.has(pair)) return [];
+    pairs.add(pair);
+    return [{ fromId, toId, kind, reason }];
+  }).slice(0, 6);
+  const loops = system.loops.flatMap((item) => {
+    if (!aiLoopKinds.includes(item?.kind) || !Array.isArray(item.steps) || !Array.isArray(item.taskIds)) return [];
+    const steps = item.steps.map((step) => aiText(step, 100));
+    const taskIds = [...new Set(item.taskIds)];
+    const evidence = aiText(item.evidence, 500);
+    const indicator = aiText(item.indicator, 300);
+    if (!evidence || !indicator || steps.length < 2 || steps.length > 5 || steps.includes("") ||
+        !taskIds.length || !taskIds.every((id) => tasks.has(id))) return [];
+    return [{ kind: item.kind, steps, taskIds, evidence, indicator }];
+  }).slice(0, 2);
+  return { relations, loops };
+}
+
+function aiResultFrom(value, body) {
   if (!value || typeof value !== "object") return null;
   const headline = aiText(value.headline, 300);
   const summary = aiText(value.summary, 1500);
@@ -97,7 +158,12 @@ function aiResultFrom(value) {
     const taskId = typeof item.taskId === "string" && /^[A-Za-z0-9-]{1,64}$/.test(item.taskId) ? item.taskId : null;
     return [{ title, detail: aiText(item.detail, 600), taskId, minutes }];
   });
-  return { headline, summary, insights, actions };
+  if (body.kind !== "system") return { headline, summary, insights, actions };
+  const tasks = new Map(body.data.tareas.map((task) => [task.id, task]));
+  const system = aiSystemFrom(value.system, tasks);
+  if (!system) return null;
+  for (const action of actions) if (!tasks.has(action.taskId)) action.taskId = null;
+  return { headline, summary, insights, actions, system };
 }
 
 /** The text of the first message in a Responses API reply. */
@@ -131,18 +197,41 @@ async function aiReadBody(request) {
   if (body.length > aiBodyLimit) return null;
   try {
     const parsed = JSON.parse(body);
-    if (!parsed || !Object.hasOwn(aiKinds, parsed.kind) || !parsed.data || typeof parsed.data !== "object" || Array.isArray(parsed.data)) return null;
+    if (!parsed || typeof parsed.kind !== "string" || !Object.hasOwn(aiKinds, parsed.kind) || !parsed.data || typeof parsed.data !== "object" || Array.isArray(parsed.data)) return null;
+    if (parsed.kind === "system") {
+      const tasks = parsed.data.tareas;
+      if (!Array.isArray(tasks) || !tasks.length || tasks.length > 40 ||
+          !tasks.every((task) => typeof task?.id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(task.id)) ||
+          new Set(tasks.map((task) => task.id)).size !== tasks.length) return null;
+    }
     return { kind: parsed.kind, data: parsed.data };
   } catch {
     return null;
   }
 }
 
-export async function aiApi(request, env) {
-  const owner = request.headers.get("oai-authenticated-user-id");
+// Only return known codes. Upstream messages can contain account details.
+function aiProviderError(status, detail) {
+  if (status === 401) return "ai_key_invalid";
+  if (status === 429) {
+    switch (detail?.code) {
+      case "credit_balance_exhausted": return "ai_credits";
+      case "project_spend_limit_exceeded": return "ai_project_limit";
+      case "api_key_spend_limit_exceeded": return "ai_key_limit";
+      case "organization_spend_limit_exceeded":
+      case "organization_usage_limit_exceeded": return "ai_org_limit";
+      case "insufficient_quota": return "ai_quota";
+      default: return detail?.type === "insufficient_quota" ? "ai_quota" : "ai_rate_limited";
+    }
+  }
+  if (status === 404 || detail?.param === "model" || detail?.code === "model_not_found") return "ai_model";
+  return status === 400 ? "ai_request" : "ai_unavailable";
+}
+
+export async function aiApi(request, env, { owner = request.headers.get("oai-authenticated-user-id"), publicOrigin = new URL(request.url).origin } = {}) {
   if (!owner || !/^[A-Za-z0-9_:@.-]{1,200}$/.test(owner)) return aiJson({ error: "sign_in_required" }, 401);
   const origin = request.headers.get("origin");
-  if (origin && new URL(request.url).origin !== origin) return aiJson({ error: "invalid_origin" }, 403);
+  if (origin && publicOrigin !== origin) return aiJson({ error: "invalid_origin" }, 403);
   if (request.method !== "POST") return aiJson({ error: "method_not_allowed" }, 405);
   if (!env.OPENAI_API_KEY) return aiJson({ error: "ai_unconfigured" }, 503);
 
@@ -151,7 +240,7 @@ export async function aiApi(request, env) {
   if (!aiAllowed(owner, Date.now())) return aiJson({ error: "ai_rate_limited" }, 429);
 
   const model = env.OPENAI_MODEL || aiDefaultModel;
-  const reasoning = /^(gpt-5|o\d)/.test(model) ? { reasoning: { effort: "low" } } : {};
+  const reasoning = /^(gpt-[56]|o\d)/.test(model) ? { reasoning: { effort: "low" } } : {};
   try {
     const response = await fetch("https://api.openai.com/v1/responses", {
       method: "POST",
@@ -160,7 +249,7 @@ export async function aiApi(request, env) {
         model,
         instructions: aiKinds[body.kind],
         input: "Datos en JSON:\n" + JSON.stringify(body.data),
-        text: { format: { type: "json_schema", name: "pulso_insights", strict: true, schema: aiSchema } },
+        text: { format: { type: "json_schema", name: "pulso_insights", strict: true, schema: body.kind === "system" ? aiSystemSchema : aiSchema } },
         max_output_tokens: 6000,
         store: false,
         ...reasoning,
@@ -169,14 +258,15 @@ export async function aiApi(request, env) {
       redirect: "error",
     });
     if (!response.ok) {
-      const status = response.status;
-      return aiJson({ error: status === 401 ? "ai_key_invalid" : status === 429 ? "ai_quota" : status === 404 || status === 400 ? "ai_model" : "ai_unavailable" }, 502);
+      const detail = (await response.json().catch(() => null))?.error;
+      const error = aiProviderError(response.status, detail);
+      return aiJson({ error }, response.status === 429 ? 429 : 502);
     }
     const { text, refusal } = aiOutputText(await response.json());
     if (refusal) return aiJson({ error: "ai_refused" }, 502);
     let result = null;
     try {
-      result = text ? aiResultFrom(JSON.parse(text)) : null;
+      result = text ? aiResultFrom(JSON.parse(text), body) : null;
     } catch {
       result = null;
     }

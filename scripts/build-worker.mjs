@@ -2,6 +2,9 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { extname, relative, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 
+// Vercel packages Next.js functions directly and does not produce an out/ directory.
+if (process.env.VERCEL === "1") process.exit(0);
+
 const types = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",

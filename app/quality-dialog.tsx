@@ -2,6 +2,7 @@
 
 import { ArrowRight, Clock3, ListChecks, Plus, ShieldCheck, Sparkles } from "lucide-react";
 import { type QualityLinks, type QualityOption, qualityOptions } from "./quality";
+import { REWARD_POINTS } from "./rewards";
 import { durationLabel, qualityKinds, statusLabels, statusOf, type Task } from "./tasks";
 
 /** Lists the tasks that would improve `task`, and the ones already created for it. */
@@ -14,7 +15,7 @@ export default function QualityPanel({ task, now, links, create, open }: {
 
   return (
     <div className="quality-panel">
-      <p className="dialog-description"><strong>{task.title}</strong><br />Crea una tarea enlazada que revise o mejore el resultado. Queda a tu cargo, con su lista de comprobación.</p>
+      <p className="dialog-description"><strong>{task.title}</strong><br />Cada mejora incluye una lista de comprobación y te da {REWARD_POINTS} puntos al terminarla. Puedes cambiar el premio al editar la tarea.</p>
       {linked.length > 0 && (
         <section className="quality-linked" aria-labelledby="quality-linked-heading">
           <h3 id="quality-linked-heading"><ShieldCheck size={15} />Ya creadas</h3>

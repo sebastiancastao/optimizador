@@ -1,23 +1,36 @@
-export type AIKind = "day" | "actions";
+export type AIKind = "day" | "actions" | "system";
 export type AITone = "positive" | "warning" | "neutral";
+export type SystemModel = {
+  relations: { fromId: string; toId: string; kind: "unblocks" | "improves" | "competes"; reason: string }[];
+  loops: { kind: "reinforcing" | "balancing"; steps: string[]; evidence: string; taskIds: string[]; indicator: string }[];
+};
 export type AIInsight = {
   headline: string;
   summary: string;
   insights: { title: string; detail: string; tone: AITone }[];
   actions: { title: string; detail: string; taskId: string | null; minutes: number | null }[];
+  system?: SystemModel;
 };
 /** signature: what the data looked like when the analysis was made, to tell when it is out of date. */
 export type AIEntry = { result: AIInsight; at: number; signature: string; model?: string };
 
 const CACHE_KEY = "pulso.ai.v1";
 const CACHE_LIMIT = 16;
+// Reuse a successful code across panels until this tab reloads. Never persist it.
+let tabCode = "";
 
 const errorMessages: Record<string, string> = {
-  ai_unconfigured: "La IA no está activada. Añade OPENAI_API_KEY en el archivo .env del servidor y reinícialo.",
+  ai_unconfigured: "Falta configurar OPENAI_API_KEY en el servidor.",
+  ai_access_unconfigured: "El acceso privado a la IA no está configurado en este servidor.",
   ai_key_invalid: "OpenAI rechazó la clave. Revisa OPENAI_API_KEY en el servidor.",
-  ai_quota: "OpenAI no tiene saldo o cuota disponible para esta clave en este momento.",
+  ai_credits: "Se agotó el saldo de la API de OpenAI. Añade créditos en la facturación de la API para volver a analizar.",
+  ai_project_limit: "El proyecto de OpenAI alcanzó su límite de gasto. Revisa el límite del proyecto.",
+  ai_key_limit: "La clave de OpenAI alcanzó su límite de gasto. Revisa el límite de esa clave.",
+  ai_org_limit: "Tu organización de OpenAI alcanzó su límite de uso. Revisa los límites de la organización.",
+  ai_quota: "La API de OpenAI no tiene cuota disponible. Revisa el saldo y los límites de uso del proyecto.",
   ai_model: "OpenAI no aceptó el modelo configurado. Revisa OPENAI_MODEL en el servidor.",
-  ai_rate_limited: "Hiciste muchas consultas seguidas. Espera unos minutos e inténtalo de nuevo.",
+  ai_request: "OpenAI rechazó el formato de la consulta. Revisa los parámetros del análisis en el servidor.",
+  ai_rate_limited: "Se alcanzó el límite temporal de consultas. Espera unos minutos e inténtalo de nuevo.",
   ai_refused: "ChatGPT no quiso responder a esta consulta.",
   sign_in_required: "Inicia sesión para usar el análisis con IA.",
 };
@@ -52,20 +65,27 @@ function storeInsight(key: string, entry: AIEntry) {
   }
 }
 
-export async function requestInsight(kind: AIKind, cacheKey: string, data: object, signature: string, signal?: AbortSignal):
-  Promise<{ entry: AIEntry } | { error: string }> {
+export async function requestInsight(kind: AIKind, cacheKey: string, data: object, signature: string, signal?: AbortSignal, code = tabCode):
+  Promise<{ entry: AIEntry } | { error: string; needsCode?: boolean }> {
   try {
+    if (code && !/^[A-Za-z0-9_-]{1,128}$/.test(code)) return { error: "Código incorrecto. Revisa el código privado de Pulso.", needsCode: true };
     const response = await fetch("/api/ai", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(code && { Authorization: "Bearer " + code }) },
+      redirect: "error",
       body: JSON.stringify({ kind, data }),
       signal,
     });
     const body = await response.json().catch(() => null) as { result?: AIInsight; model?: string; error?: string } | null;
     if (!response.ok || !body?.result) {
-      if (response.status === 404) return { error: "El servidor no tiene la ruta /api/ai. Reinicia npm run dev para cargarla." };
+      if (body?.error === "ai_code_required") {
+        tabCode = "";
+        return { error: code ? "Código incorrecto. Inténtalo de nuevo." : "", needsCode: true };
+      }
+      if (response.status === 404) return { error: "Esta versión de Pulso no tiene disponible el servicio de IA. Revisa el despliegue del servidor." };
       return { error: errorMessages[body?.error ?? ""] ?? "No se pudo contactar con ChatGPT. Inténtalo de nuevo en un momento." };
     }
+    tabCode = code;
     const entry = { result: body.result, at: Date.now(), signature, model: body.model };
     storeInsight(cacheKey, entry);
     return { entry };

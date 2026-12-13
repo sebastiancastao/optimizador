@@ -65,10 +65,11 @@ function taskFrom(input, id) {
       !input.sessions.every((s) => s && timestamp(s.start) && timestamp(s.end) && s.end >= s.start) ||
       input.example || (input.finishedAt !== null && input.runningSince !== null)) return null;
 
-  const { execution, plannedStart } = input;
+  const { execution, plannedStart, reward } = input;
   const client = typeof input.client === "string" ? input.client.trim() || null : input.client;
   if ((client !== undefined && client !== null && (typeof client !== "string" || client.length > 60)) ||
       (execution !== undefined && execution !== "personal" && execution !== "agent") ||
+      (reward !== undefined && !["auto", "always", "never"].includes(reward)) ||
       (plannedStart !== undefined && !optionalTimestamp(plannedStart)) ||
       (plannedStart != null && input.goal !== null && plannedStart >= input.goal)) return null;
   const subtasks = subtasksFrom(input.subtasks);
@@ -81,7 +82,7 @@ function taskFrom(input, id) {
   return {
     id, title: input.title, client, description: input.description, category: input.category,
     goal: input.goal, effort: input.effort, recurring: input.recurring,
-    execution, plannedStart, subtasks, statusLog, quality,
+    execution, plannedStart, subtasks, statusLog, quality, reward,
     createdAt: input.createdAt, startedAt: input.startedAt, finishedAt: input.finishedAt,
     runningSince: input.runningSince, sessions: input.sessions.map(({ start, end }) => ({ start, end })),
   };
@@ -175,7 +176,8 @@ function merge(records, changes) {
       // Clients that predate the client field send none; keep what was stored. null clears it.
       const client = task.client === undefined ? previous?.task?.client ?? null : task.client;
       const quality = task.quality === undefined ? previous?.task?.quality ?? null : task.quality;
-      next[id] = { changedAt, task: { ...task, client, execution, plannedStart, subtasks, quality, ...(statusLog ? { statusLog } : {}) } };
+      const reward = task.reward ?? previous?.task?.reward ?? "auto";
+      next[id] = { changedAt, task: { ...task, client, execution, plannedStart, subtasks, quality, reward, ...(statusLog ? { statusLog } : {}) } };
     }
   }
 

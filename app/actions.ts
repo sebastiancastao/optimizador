@@ -149,10 +149,10 @@ export function actionWords(task: Task): string[] {
   return [...new Set(words)];
 }
 
-const similarity = (a: string[], b: string[]) => {
-  const set = new Set(a);
-  const shared = b.filter((word) => set.has(word)).length;
-  return shared / (a.length + b.length - shared);
+const similarity = (a: Set<string>, b: string[]) => {
+  let shared = 0;
+  for (const word of b) if (a.has(word)) shared++;
+  return shared / (a.size + b.length - shared);
 };
 
 export type RepeatedAction = {
@@ -180,6 +180,26 @@ export type RepeatedAction = {
 };
 
 const SIMILARITY = 0.6;
+type ActionGroup = { index: number; words: Set<string>; tasks: Task[] };
+
+/** A match needs at least ceil(SIMILARITY × title length) shared words. Look up the
+ * rarest words until the remaining words alone couldn't match. Keep the first group
+ * in creation order, just as a scan of the full history would. */
+function matchingGroup(words: string[], byWord: Map<string, ActionGroup[]>) {
+  const lists = words.map((word) => byWord.get(word) ?? []).sort((a, b) => a.length - b.length);
+  const required = Math.ceil(SIMILARITY * words.length);
+  let match: ActionGroup | undefined;
+  for (let i = 0; i <= lists.length - required; i++) {
+    for (const candidate of lists[i]) {
+      if (match && candidate.index >= match.index) break;
+      if (similarity(candidate.words, words) >= SIMILARITY) {
+        match = candidate;
+        break;
+      }
+    }
+  }
+  return match;
+}
 
 /** The title of the latest occurrence; without its client when the action is done for several clients. */
 function actionLabel(task: Task, severalClients: boolean) {
@@ -192,13 +212,28 @@ function actionLabel(task: Task, severalClients: boolean) {
 
 /** Groups tasks that are the same action done again (similar titles), plus tasks marked as recurring. */
 export function repeatedActions(tasks: Task[], period: Period, now: number): RepeatedAction[] {
-  const groups: { words: string[]; tasks: Task[] }[] = [];
+  const groups: ActionGroup[] = [];
+  const byWord = new Map<string, ActionGroup[]>();
   for (const task of [...tasks].sort((a, b) => a.createdAt - b.createdAt)) {
     const words = actionWords(task);
-    if (!words.length) continue;
-    const group = groups.find((item) => similarity(item.words, words) >= SIMILARITY);
-    if (group) group.tasks.push(task);
-    else groups.push({ words, tasks: [task] });
+    // Titles such as "1:1" leave no keywords. Only match the exact title in that case.
+    if (!words.length) {
+      const title = task.title.trim().toLocaleLowerCase("es");
+      if (!title) continue;
+      words.push("=" + title);
+    }
+    const match = matchingGroup(words, byWord);
+    if (match) {
+      match.tasks.push(task);
+      continue;
+    }
+    const group = { index: groups.length, words: new Set(words), tasks: [task] };
+    groups.push(group);
+    for (const word of words) {
+      const list = byWord.get(word);
+      if (list) list.push(group);
+      else byWord.set(word, [group]);
+    }
   }
 
   const order = { running: 0, paused: 1, pending: 2, done: 3 };

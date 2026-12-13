@@ -14,6 +14,7 @@ export const categories = {
 
 export type Category = keyof typeof categories;
 export type Execution = "personal" | "agent";
+export type RewardMode = "auto" | "always" | "never";
 export type Session = { start: number; end: number };
 export type Subtask = { id: string; title: string; done: boolean };
 export const SUBTASK_LIMIT = 50;
@@ -42,6 +43,8 @@ export type Task = {
   statusLog?: StatusChange[];
   /** Set on a task created to improve another one (a review, a check…). null or missing: a regular task. */
   quality?: QualityLink | null;
+  /** Older tasks use the automatic rule. An explicit "auto" clears a previous override on sync. */
+  reward?: RewardMode;
   example?: true;
 };
 
@@ -57,7 +60,7 @@ export type QualityKind = keyof typeof qualityKinds;
 /** of: the id of the task this one improves. */
 export type QualityLink = { of: string; kind: QualityKind };
 
-export type TaskFields = Pick<Task, "title" | "client" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart" | "subtasks"> & Partial<Pick<Task, "quality">>;
+export type TaskFields = Pick<Task, "title" | "client" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart" | "subtasks" | "quality" | "reward">;
 export type CloudChange = { id: string; task: Task | null; changedAt: number; token: string };
 /** Weights per client (keyed by the lower-case name). A client without a weight shares equally; 0 leaves it out of the balance. */
 export type ClientTargets = Record<string, number>;

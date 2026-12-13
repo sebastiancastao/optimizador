@@ -8,7 +8,8 @@
     "prebuild": "node scripts/prepare-ocr.mjs",
     "build": "next build && node scripts/build-worker.mjs",
     "start": "node scripts/start.mjs",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsc tests/recommendations.test.ts tests/ai.test.ts tests/rewards.test.ts tests/system.test.ts --target es2022 --module commonjs --allowJs --strict --skipLibCheck --outDir .next/test-build && node --test .next/test-build/tests/*.test.js"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.0",

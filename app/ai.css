@@ -48,6 +48,10 @@
 .ai-panel.compact .ai-panel-heading { flex-wrap: wrap; }
 .ai-panel.compact .ai-panel-heading > div { flex: 1 1 190px; }
 .ai-panel.compact .ai-panel-heading .button { margin-left: auto; }
+.ai-access { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 14px; }
+.ai-access label { flex: 1 1 200px; min-width: 0; color: #414860; font-size: .8125rem; font-weight: 650; }
+.ai-access input { display: block; width: 100%; margin-top: 4px; padding: 6px 9px; min-height: 38px; border: 1px solid #dfe2ef; border-radius: 8px; font-size: 1rem; }
+.ai-access .button { min-height: 38px; font-size: .8125rem; }
 .ai-empty { margin-top: 12px; color: var(--muted); font-size: .8125rem; line-height: 1.45; }
 .ai-error { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; padding: 9px 11px; border-radius: 9px; background: #fdecee; color: #a8323f; font-size: .8125rem; font-weight: 600; line-height: 1.4; }
 .ai-error svg { flex: none; margin-top: 2px; }
@@ -81,6 +85,28 @@
 .spin { animation: ai-spin 1s linear infinite; }
 @keyframes ai-spin { to { transform: rotate(360deg); } }
 @keyframes ai-shimmer { to { background-position: -200% 0; } }
+
+/* The same task buttons connect recorded links and suggested relationships. */
+.system-recorded { margin-top: 14px; font-size: .8125rem; }
+.system-recorded summary { color: #186949; cursor: pointer; font-weight: 670; }
+.system-recorded .system-edge { margin-top: 7px; }
+.system-edge { display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) minmax(110px, 18%) minmax(0, 1fr); gap: 10px; }
+.system-edge > span { display: flex; justify-content: center; align-items: center; gap: 6px; text-align: center; color: #6550aa; font-size: .75rem; font-weight: 670; }
+.system-recorded .system-edge > span { color: #186949; }
+.system-node { min-width: 0; border: 1px solid #e1def5; border-radius: 8px; padding: 8px 10px; text-align: left; color: #3c39bc; background: #fff; font-size: .8125rem; font-weight: 650; overflow-wrap: anywhere; }
+.system-node:hover { border-color: #9d99ed; background: #f8f8ff; }
+.system-node small { display: block; font-size: .6875rem; font-weight: 520; color: var(--muted); }
+.system-relations, .system-loops { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.system-relations li, .system-loops article { min-width: 0; padding: 10px; border-radius: 10px; background: #f7f7fd; color: #3f465c; font-size: .8125rem; overflow-wrap: anywhere; }
+.system-relations p, .system-loops p { margin-top: 7px; }
+.system-loops { grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+.system-loops article { padding: 13px; background: #faf8ff; border: 1px solid #e8e3fc; }
+.system-loops h4, .system-chain, .system-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; color: #5843ae; }
+.system-chain { margin-top: 8px; }
+.system-chain span { max-width: 100%; padding: 3px 7px; border-radius: 6px; background: #ede8fd; font-size: .75rem; font-weight: 610; }
+.system-chain span:last-child { border: 1px dashed #b2a4de; background: transparent; }
+.system-sources { gap: 4px 12px; margin-top: 8px; }
+.system-sources .link-button { text-align: left; font-size: .75rem; overflow-wrap: anywhere; }
 
 /* Action analysis (Análisis) */
 .action-card .analysis-card-heading > div:first-child { flex: 1 1 320px; }
@@ -125,12 +151,16 @@
   .repeated-table th:nth-child(3) { width: 26%; }
 }
 @media (max-width: 560px) {
+  .system-edge { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .system-edge > span svg { transform: rotate(90deg); }
   .day-nav-controls { margin-left: 0; }
   .day-nav-label { min-width: 0; flex: 1; font-size: .875rem; }
   .day-input { display: none; }
   .week-strip { gap: 3px; }
   .ai-panel { padding: 14px 12px; }
   .ai-panel-heading { flex-wrap: wrap; }
+  .ai-panel-heading > div { flex-basis: 190px; }
+  .ai-panel-heading .button { margin-left: auto; }
   .action-list { padding-inline: 10px; }
   .action-list li { grid-template-columns: minmax(0, 1fr) 80px; }
   .action-list .balance-track { display: none; }

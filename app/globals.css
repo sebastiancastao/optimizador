@@ -74,6 +74,24 @@ h1, h2, h3, p { margin: 0; }
 .metric-total { color: #727b90; font-size: .73em; font-weight: 600; }
 .metric-detail { color: var(--muted); font-size: .75rem; margin-top: 4px; }
 
+.content > .rewards { margin: -4px 0 18px; }
+.rewards { min-width: 0; padding: 0 16px; }
+.rewards summary { display: flex; align-items: center; gap: 10px; padding: 11px 0; list-style: none; cursor: pointer; font-size: .875rem; }
+.rewards summary::-webkit-details-marker { display: none; }
+.rewards[open] summary > svg { transform: rotate(180deg); }
+.rewards-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 12px; margin-right: auto; font-weight: 680; }
+.rewards small { display: block; font-size: .75rem; color: var(--muted); font-weight: 500; }
+.rewards strong, .rewards button span:last-child { color: #86570c; font-weight: 720; white-space: nowrap; }
+.rewards > p { color: var(--muted); font-size: .8125rem; margin-bottom: 12px; }
+.rewards ul { padding: 0; margin: 0 0 12px; list-style: none; max-height: 270px; overflow-y: auto; }
+.rewards button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--border); background: transparent; padding: 8px; color: var(--brand-dark); font-size: .8125rem; font-weight: 630; overflow-wrap: anywhere; }
+.rewards button:hover { background: #f7f7fc; }
+.reward-badge { display: inline-flex; align-items: center; gap: 3px; border: 1px solid #ecd3a6; border-radius: 5px; padding: 0 5px; color: #87570b; font-size: .65rem; font-weight: 680; line-height: 1.45; white-space: nowrap; }
+.reward-badge.earned { background: #fff2d9; border-color: #fff2d9; }
+.reward-field { display: grid; grid-template-columns: minmax(134px, 1fr) minmax(0, 1fr); align-items: end; gap: 12px; }
+.reward-field p { color: var(--muted); font-size: .75rem; line-height: 1.35; padding-bottom: 3px; }
+.reward-field strong { display: flex; align-items: center; gap: 5px; color: #86570c; font-size: .8125rem; }
+
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 2.03fr) minmax(286px, 1fr); align-items: start; gap: 20px; }
 .dashboard-main, .tasks-workspace { min-width: 0; display: grid; gap: 20px; }
 .tasks-workspace { max-width: 980px; }
@@ -113,6 +131,25 @@ h1, h2, h3, p { margin: 0; }
 .focus-finish { color: #29266c; background: #fff; border-color: #fff; }
 .focus-finish:hover { background: #eeebff; border-color: #eeebff; }
 .focus-card :focus-visible { outline-color: #ddd9ff; }
+
+.recommendations { min-width: 0; padding: 14px 18px 5px; }
+.recommendations-header, .recommendation, .recommendations-header h2, .recommendations-header .link-button, .recommendation-title, .repeat-button { display: flex; align-items: center; }
+.recommendations-header { flex-wrap: wrap; gap: 5px 10px; justify-content: space-between; margin-bottom: 6px; }
+.recommendations-header h2 { gap: 8px; font-size: 1.0625rem; font-weight: 720; letter-spacing: -.025em; }
+.recommendations-header h2 svg { color: var(--brand); }
+.recommendations-header .link-button { gap: 3px; min-height: 28px; font-size: .75rem; text-decoration: none; }
+.recommendations-header .link-button:hover { text-decoration: underline; }
+.recommendations-header .link-button[aria-expanded="true"] svg { transform: rotate(180deg); }
+.recommendations p { color: var(--muted); font-size: .8125rem; margin-bottom: 10px; }
+.recommendation { justify-content: space-between; gap: 12px; width: 100%; padding: 12px 0; text-align: left; color: var(--text); border: 0; background: transparent; }
+.recommendation + .recommendation { border-top: 1px solid var(--border); }
+.recommendation-body { min-width: 0; }
+.recommendation-title { flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: .75rem; }
+.recommendation-title strong { font-size: .875rem; font-weight: 660; line-height: 1.35; overflow-wrap: anywhere; color: var(--text); }
+.recommendation small { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; margin-top: 4px; color: var(--muted); font-size: .75rem; }
+.recommendation-time { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+.repeat-button { flex: none; gap: 4px; padding: 7px 10px; border-radius: 8px; background: #eeedff; color: var(--brand-dark); font-size: .8125rem; font-weight: 650; }
+.recommendation:hover .repeat-button, .recommendation:focus-visible .repeat-button { background: var(--brand); color: white; }
 
 .task-card { min-width: 0; overflow: hidden; }
 .task-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 17px 8px 19px; }
@@ -235,7 +272,7 @@ h1, h2, h3, p { margin: 0; }
 .dialog-header .icon-button { color: var(--muted); }
 .dialog-description, .form-hint { color: var(--muted); font-size: .875rem; }
 .dialog-description strong { color: var(--text); }
-.task-form { display: grid; gap: 11px; }
+.task-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; }
 .task-form label, .prompt-label { display: block; color: #414860; font-size: .8125rem; font-weight: 650; }
 .optional { color: var(--muted); font-weight: 450; }
 .task-form input:not([type="checkbox"]), .task-form select, .task-form textarea, .prompt-label textarea { display: block; width: 100%; min-width: 0; min-height: 40px; margin-top: 4px; padding: 7px 9px; border-radius: 7px; border: 1px solid #dfe2ef; background: #fff; color: var(--text); font-size: .875rem; font-weight: 500; }
@@ -308,6 +345,10 @@ h1, h2, h3, p { margin: 0; }
 }
 @media (max-width: 560px) {
   .form-grid.status-grid { grid-template-columns: minmax(0, 1fr); }
+  .form-grid { align-items: end; }
+  .rewards { padding: 0 12px; }
+  .rewards summary { gap: 7px; }
+  .rewards-title { flex-direction: column; }
   .page-heading { flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
   .page-heading p { margin-top: 5px; font-size: .875rem; }
   .new-task { min-height: 38px; }
@@ -339,6 +380,8 @@ h1, h2, h3, p { margin: 0; }
   .status-select svg { display: none; }
   .task-card-heading { padding-inline: 12px; }
   .task-filters { padding-inline: 12px; }
+  .recommendations { padding-inline: 12px; }
+  .recommendation { gap: 8px; }
   .dialog-inner { padding: 15px; }
 }
 @media (max-width: 350px) {

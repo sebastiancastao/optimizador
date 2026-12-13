@@ -6,6 +6,7 @@ import {
   Pause, Pencil, Play, Plus, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
 } from "lucide-react";
 import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import ActionRecommendations from "./action-recommendations";
 import Analysis from "./analysis";
 import { ClientDot, ClientsContext, clientStyle, ClientTag, TaskSubtitle } from "./client-ui";
 import {
@@ -17,14 +18,15 @@ import { acceptUpload, changeSettings, type CloudStatus, queueChanges, syncWorks
 import { DAY, dayHeading, dayWord, focusOnDay, tasksForDay } from "./day";
 import { DayNav, DayOverview, type DayScope } from "./day-nav";
 import HandwritingReader from "./handwriting-reader";
-import type { TaskDraft } from "./handwriting";
 import ParallelTimeline from "./parallel-timeline";
 import { type QualityLinks, qualityLinks, type QualityOption, qualityOptions, qualityState, qualityTaskFields, reviewOf } from "./quality";
 import QualityPanel from "./quality-dialog";
+import { RewardBadge, RewardField, Rewards } from "./reward-ui";
+import { REWARD_POINTS, rewardReason } from "./rewards";
 import {
   agentPrompt, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientOf, clockTime, dayKey, durationLabel, elapsed,
   type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
-  opportunitiesFor, qualityKinds, recordStatusChanges, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
+  opportunitiesFor, qualityKinds, recordStatusChanges, type RewardMode, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
   subtaskProgress, type Task, type TaskFields, type TaskStatus, taskMeta, tasksToPause, timeAfter, timerLabel, trackTask, type WorkspaceData, type WorkspaceSettings,
 } from "./tasks";
 
@@ -46,7 +48,7 @@ type View = (typeof navigation)[number]["id"];
 type Filter = "all" | "open" | "done";
 type SaveAction = "save" | "start" | "finish";
 type Overlay =
-  | { kind: "task"; id?: string; draft?: TaskDraft }
+  | { kind: "task"; id?: string; draft?: Partial<TaskFields> }
   | { kind: "agent"; id: string }
   | { kind: "delete"; id: string }
   | { kind: "note" }
@@ -312,11 +314,21 @@ export default function Workspace() {
     if (option) createQualityTask(source, option);
   }
 
-  /** The toast after an agent task is finished offers to create its review. */
+  /** Keep the review shortcut for agent work. Other completions can be rewarded from the toast. */
   function finishedMessage(task: Task, timestamp: number): [string, ToastAction?] {
-    const message = "Tarea terminada a las " + clockTime(timestamp) + ".";
-    if (!isAgentTask(task) || task.quality || reviewOf(task, qualityLinks(latestData().tasks))) return [message];
-    return [message + " Revisa lo que hizo el agente.", { label: "Crear revisión", run: () => quickReview(task.id) }];
+    const rewarded = rewardReason(task);
+    const message = "Tarea terminada a las " + clockTime(timestamp) + "." + (rewarded ? " +" + REWARD_POINTS + " puntos." : "");
+    if (isAgentTask(task) && !task.quality && !reviewOf(task, qualityLinks(latestData().tasks))) {
+      return [message + " Revisa lo que hizo el agente.", { label: "Crear revisión", run: () => quickReview(task.id) }];
+    }
+    if (rewarded || task.reward === "never") return [message];
+    return [message, { label: "Premiar +" + REWARD_POINTS, run: () => {
+      // Another tab may have reopened or edited this task while the toast was visible.
+      const current = latestData().tasks.find((item) => item.id === task.id);
+      if (!current || current.finishedAt !== timestamp || current.reward === "never" || rewardReason(current)) return;
+      commit((items) => items.map((item) => item.id === task.id ? { ...item, reward: "always" } : item));
+      setToast("Tarea premiada. +" + REWARD_POINTS + " puntos.");
+    } }];
   }
 
   function track(id: string, action: "start" | "pause" | "finish") {
@@ -341,6 +353,7 @@ export default function Workspace() {
       const task = tasks.find((item) => item.id === id);
       if (!task || statusOf(task) === status) return tasks;
       message = status === "running" ? [startMessage(tasks, task)] : status === "done" ? finishedMessage(task, timestamp) : ["Estado: " + statusLabels[status] + "."];
+      if (task.finishedAt !== null && rewardReason(task)) message[0] += " −" + REWARD_POINTS + " puntos.";
       return setTaskStatus(tasks, id, status, timestamp);
     }, timestamp);
     setNow(timestamp);
@@ -370,7 +383,12 @@ export default function Workspace() {
     setOverlay(null);
     if (created) setFilter("all");
     const finished = action === "finish" || (status === "done" && before?.finishedAt === null);
-    if (finished && before) return setToast(...finishedMessage({ ...before, ...fields }, timestamp));
+    if (finished && before) return setToast(...finishedMessage({ ...before, ...fields }, finishedAt ?? timestamp));
+    if (before?.finishedAt != null) {
+      const hadReward = Boolean(rewardReason(before));
+      const hasReward = (!status || status === "done") && Boolean(rewardReason({ ...before, ...fields }));
+      if (hadReward !== hasReward) return setToast("Cambios guardados. " + (hasReward ? "+" : "−") + REWARD_POINTS + " puntos.");
+    }
     setToast(action === "start" ? "Tarea creada. Cronómetro en marcha." : action === "finish" ? "Tarea terminada a las " + clockTime(timestamp) + "." : id ? "Cambios guardados." : "Tarea añadida.");
   }
 
@@ -394,6 +412,7 @@ export default function Workspace() {
   const date = selectedDay || today;
   const chooseDay = (day: string) => setSelectedDay(day === today ? "" : day);
   const dayTasks = tasksForDay(tasks, date, now);
+  const dayStart = fromLocalTime(date);
   const dayListTitle = dayHeading("Tareas", date, now);
   const editTask = overlay?.kind === "task" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const taskToDelete = overlay?.kind === "delete" ? tasks.find(({ id }) => id === overlay.id) : undefined;
@@ -409,6 +428,10 @@ export default function Workspace() {
   const openAgent = (id: string) => setOverlay({ kind: "agent", id });
   const openQuality = (id: string) => setOverlay({ kind: "quality", id });
   const editClient = (key?: string) => setOverlay({ kind: "client", key });
+  const recommendations = (date === today || (view === "tareas" && dayScope === "all")) && (
+    <ActionRecommendations key={today + clientFilter} tasks={tasks} today={today} clientFilter={clientFilter}
+      create={(draft) => setOverlay({ kind: "task", draft })} />
+  );
   const taskListProps = {
     now, filter, setFilter, edit: openTask, track, add: addTask, remove: confirmRemoval, changeStatus, updateSubtasks,
     links, clients, clientFilter, setClientFilter, quickReview, openQuality,
@@ -420,7 +443,7 @@ export default function Workspace() {
     clientes: "Distingue a tus clientes por color y revisa sus tareas en un solo lugar.",
     paralelo: "Compara tu horario con el de tus agentes de IA.",
     automatizacion: "Encuentra tareas que puedes simplificar con un agente de IA.",
-    analisis: "Descubre tus días y horas más productivos, equilibra el tiempo entre clientes y revisa tus metas.",
+    analisis: "Explora cómo se relacionan tus tareas, qué te frena y dónde puedes mejorar.",
   };
   const syncLabel = cloudStatus === "saved"
     ? data.cloud?.pending.length ? "Sincronizando con Supabase" : "Guardado en Supabase"
@@ -476,9 +499,11 @@ export default function Workspace() {
             <>
               <DayNav date={date} now={now} tasks={tasks} setDate={chooseDay} />
               <Metrics tasks={tasks} dayTasks={dayTasks} date={date} now={now} savedMinutes={savedMinutes} suggestionCount={suggestions.length} />
+              <Rewards tasks={dayTasks} period={{ start: dayStart, end: dayStart + DAY }} label={dayHeading("Premios", date, now)} now={now} open={openTask} />
               <div className="dashboard-grid">
                 <div className="dashboard-main">
                   {date === today && <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />}
+                  {recommendations}
                   <DayOverview tasks={tasks} dayTasks={dayTasks} date={date} now={now} edit={openTask} />
                   <ParallelTimeline tasks={tasks} now={now} date={date} compact edit={openTask} track={track} />
                   <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} />
@@ -491,6 +516,7 @@ export default function Workspace() {
             <div className="tasks-workspace">
               <DayNav date={date} now={now} tasks={tasks} setDate={chooseDay} scope={dayScope} setScope={setDayScope} />
               <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
+              {recommendations}
               {dayScope === "day"
                 ? <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} />
                 : <TaskList tasks={tasks} {...taskListProps} />}
@@ -722,7 +748,7 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
                   <td>
                     <div className="task-cell">
                       <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong>
-                        <TaskSubtitle task={task}><QualityBadge task={task} state={quality} /></TaskSubtitle></span></button>
+                        <TaskSubtitle task={task}><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle></span></button>
                       {progress.total > 0 && (
                         <button className={"subtask-toggle" + (progress.done === progress.total ? " complete" : "")} aria-expanded={open} aria-controls={open ? panelId : undefined}
                           title={open ? "Ocultar subtareas" : "Ver subtareas"} aria-label={progress.done + " de " + progress.total + " subtareas completadas. " + (open ? "Ocultar" : "Ver") + " subtareas de " + task.title}
@@ -891,7 +917,7 @@ function matchClient(typed: string, clients: string[]) {
 }
 
 function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, improves, openTask, openQuality, close, save, remove }: {
-  task?: Task; draft?: TaskDraft; now: number; clients: string[]; defaultClient?: string;
+  task?: Task; draft?: Partial<TaskFields>; now: number; clients: string[]; defaultClient?: string;
   /** For a new task, the goal date to suggest (the day being viewed). */
   defaultDate?: string;
   /** For a quality task, the task it improves (if it still exists). */
@@ -904,19 +930,21 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
   const [finishEdited, setFinishEdited] = useState(false);
   const finishAt = finish ? fromLocalTime(...(finish.split("T") as [string, string])) : NaN;
   const discarded = task && status === "done" && finishEdited && Number.isFinite(finishAt) ? timeAfter(task, finishAt) : 0;
-  const [subtasks, setSubtasks] = useState<Subtask[]>(task?.subtasks ?? []);
+  const initial = task ?? draft;
+  const [subtasks, setSubtasks] = useState<Subtask[]>(initial?.subtasks ?? []);
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
-  const [title, setTitle] = useState(task?.title ?? draft?.title ?? "");
-  const [description, setDescription] = useState(task?.description ?? draft?.description ?? "");
-  const [client, setClient] = useState(task ? clientOf(task) ?? "" : defaultClient ?? "");
+  const [title, setTitle] = useState(initial?.title ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [client, setClient] = useState(initial?.client !== undefined ? clientOf(initial) ?? "" : defaultClient ?? "");
   const typedClient = cleanClientName(client);
-  const [category, setCategory] = useState<Category>(task?.category ?? "focus");
-  const [execution, setExecution] = useState<Execution>(task?.execution ?? "personal");
+  const [category, setCategory] = useState<Category>(initial?.category ?? "focus");
+  const [reward, setReward] = useState<RewardMode>(initial?.reward ?? "auto");
+  const [execution, setExecution] = useState<Execution>(initial?.execution ?? "personal");
   const [schedule, setSchedule] = useState(task?.plannedStart != null ? localInput(task.plannedStart) : "");
   const [time, setTime] = useState(task?.goal != null ? clockTime(task.goal) : "");
   const [date, setDate] = useState(task?.goal != null ? dayKey(task.goal) : defaultDate ?? dayKey(now));
-  const [effort, setEffort] = useState(task?.effort?.toString() ?? "");
-  const [recurring, setRecurring] = useState(task?.recurring ?? false);
+  const [effort, setEffort] = useState(initial?.effort?.toString() ?? "");
+  const [recurring, setRecurring] = useState(initial?.recurring ?? false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState("");
 
@@ -943,7 +971,7 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
     const pending = newSubtaskTitle.trim() && subtasks.length < SUBTASK_LIMIT ? [newSubtask(newSubtaskTitle)] : [];
     const cleaned = [...subtasks, ...pending].map((item) => ({ ...item, title: item.title.trim() })).filter((item) => item.title);
     save(
-      { title: title.trim(), client: matchClient(client, clients), description: description.trim(), category, goal, effort: effort ? Number(effort) : null, recurring, execution, plannedStart, subtasks: cleaned },
+      { title: title.trim(), client: matchClient(client, clients), description: description.trim(), category, reward, goal, effort: effort ? Number(effort) : null, recurring, execution, plannedStart, subtasks: cleaned },
       action === "start" || action === "finish" ? action : "save",
       status !== initialStatus ? status : undefined,
       editFinish ? finishAt : undefined,
@@ -1031,6 +1059,7 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
           <label>Categoría<span className="select-wrap"><select value={category} onChange={(event) => setCategory(event.target.value as Category)}>{Object.entries(categories).map(([key, label]) => <option value={key} key={key}>{label}</option>)}</select><ChevronDown aria-hidden="true" size={14} /></span></label>
           <label>Tiempo previsto <span className="optional">(min)</span><input type="number" min="1" max="10080" value={effort} onChange={(event) => setEffort(event.target.value)} placeholder="Ej. 45" /></label>
         </div>
+        <RewardField task={{ title, category, quality: initial?.quality }} mode={reward} change={setReward} />
         <div className="form-grid">
           <label>Hora meta <span className="optional">(opcional)</span><input type="time" value={time} onChange={(event) => setTime(event.target.value)} /></label>
           <label>Fecha de la meta<input type="date" required={Boolean(time)} value={date} onChange={(event) => setDate(event.target.value)} /></label>

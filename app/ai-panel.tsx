@@ -3,6 +3,7 @@
 import { AlertTriangle, ArrowRight, CheckCircle2, Info, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type AIEntry, type AIKind, cachedInsight, requestInsight, signatureOf } from "./ai";
+import SystemMap from "./system-map";
 import { durationLabel, goalLabel, type Task } from "./tasks";
 
 const toneIcons = { positive: CheckCircle2, warning: AlertTriangle, neutral: Info };
@@ -20,27 +21,32 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   /** When set, there is nothing to analyze yet and this explains why. */
   empty?: string;
 }) {
-  const [entry, setEntry] = useState<AIEntry | null>(null);
+  const [savedEntry, setEntry] = useState<AIEntry | null>(null);
+  const entry = empty ? null : savedEntry;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [needsCode, setNeedsCode] = useState(false);
   const request = useRef<AbortController | null>(null);
   const hashed = signatureOf(signature);
 
   useEffect(() => {
     setEntry(cachedInsight(cacheKey));
     setError("");
+    setLoading(false);
+    setNeedsCode(false);
     return () => request.current?.abort();
   }, [cacheKey]);
 
-  async function generate() {
+  async function generate(code?: string) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
     setError("");
-    const reply = await requestInsight(kind, cacheKey, build(), hashed, controller.signal);
+    const reply = await requestInsight(kind, cacheKey, build(), hashed, controller.signal, code);
     if (controller.signal.aborted) return;
     setLoading(false);
+    setNeedsCode("error" in reply && Boolean(reply.needsCode));
     if ("entry" in reply) setEntry(reply.entry);
     else setError(reply.error);
   }
@@ -48,6 +54,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   const known = new Map(tasks.map((task) => [task.id, task]));
   const stale = entry !== null && entry.signature !== hashed;
   const headingId = "ai-heading-" + kind;
+  const map = kind === "system" && <SystemMap tasks={known} model={entry?.result.system} open={open} />;
 
   return (
     <section className={"card ai-panel" + (compact ? " compact" : "")} aria-labelledby={headingId} aria-busy={loading}>
@@ -57,17 +64,32 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
           <h2 id={headingId}>{title}</h2>
           <p>{description}</p>
         </div>
-        <button className={"button " + (entry ? "secondary" : "primary")} onClick={generate} disabled={loading || Boolean(empty)}>
+        {!needsCode && <button className={"button " + (entry ? "secondary" : "primary")} onClick={() => generate()} disabled={loading || Boolean(empty)}>
           {loading ? <Loader2 size={16} className="spin" /> : entry ? <RefreshCw size={15} /> : <Sparkles size={16} />}
           {loading ? "Analizando…" : entry ? "Actualizar" : "Analizar con IA"}
-        </button>
+        </button>}
       </div>
 
-      {error && <p className="ai-error" role="alert"><AlertTriangle size={15} aria-hidden="true" />{error}</p>}
-      {empty && !entry && <p className="ai-empty">{empty}</p>}
-      {!empty && !entry && !error && !loading && (
-        <p className="ai-empty">ChatGPT revisará estos datos y te dará conclusiones y próximos pasos. Los datos de tus tareas se envían a OpenAI solo cuando pulsas el botón.</p>
+      {needsCode && !empty && (
+        <form className="ai-access" onSubmit={(event) => {
+          event.preventDefault();
+          const code = String(new FormData(event.currentTarget).get("code")).trim();
+          if (code) void generate(code);
+        }}>
+          <label>Código privado de Pulso
+            <input type="password" name="code" required autoFocus autoComplete="off" maxLength={128} disabled={loading} />
+          </label>
+          <button className="button primary" type="submit" disabled={loading}>{loading ? "Analizando…" : "Analizar con IA"}</button>
+          <button className="button secondary" type="button" disabled={loading}
+            onClick={() => { setNeedsCode(false); setError(""); }}>Cancelar</button>
+        </form>
       )}
+      {error && <p className="ai-error" role="alert"><AlertTriangle size={15} aria-hidden="true" />{error}</p>}
+      {empty && <p className="ai-empty">{empty}</p>}
+      {!empty && !entry && !error && !loading && !needsCode && (
+        <p className="ai-empty">{kind === "system" ? "El análisis incluye descripciones, clientes, pasos pendientes, tiempos y premios." : "ChatGPT revisará estos datos y te dará conclusiones y próximos pasos."} Los datos de tus tareas se envían a OpenAI solo cuando pulsas el botón.</p>
+      )}
+      {!entry && map}
       {loading && !entry && <div className="ai-skeleton" aria-hidden="true"><i /><i /><i /></div>}
 
       {entry && (
@@ -75,6 +97,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
           {stale && !loading && <p className="ai-stale"><Info size={14} aria-hidden="true" />Tus datos cambiaron desde este análisis. Pulsa «Actualizar» para rehacerlo.</p>}
           <p className="ai-headline">{entry.result.headline}</p>
           {entry.result.summary && <p className="ai-summary">{entry.result.summary}</p>}
+          {map}
           {entry.result.insights.length > 0 && (
             <ul className="ai-insights">
               {entry.result.insights.map((insight, index) => {
@@ -90,7 +113,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
           )}
           {entry.result.actions.length > 0 && (
             <>
-              <h3 className="ai-subtitle">Próximos pasos</h3>
+              <h3 className="ai-subtitle">{kind === "system" ? "Cambios que puedes probar" : "Próximos pasos"}</h3>
               <ol className="ai-actions">
                 {entry.result.actions.map((action, index) => {
                   const task = action.taskId ? known.get(action.taskId) : undefined;

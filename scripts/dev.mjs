@@ -10,7 +10,10 @@ const apiPort = Number(process.env.PULSO_API_PORT || 8787);
 serve((request) => {
   const path = new URL(request.url).pathname;
   if (path === "/api/workspace") return workspaceApi(request, process.env);
-  if (path === "/api/ai") return aiApi(request, process.env);
+  if (path === "/api/ai") {
+    if (!process.env.OPENAI_API_KEY) loadEnv();
+    return aiApi(request, process.env);
+  }
   return new Response(null, { status: 404 });
 }, { port: apiPort });
 console.log(describeSync());

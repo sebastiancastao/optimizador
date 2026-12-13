@@ -8,6 +8,8 @@ import AIPanel from "./ai-panel";
 import { TaskSubtitle } from "./client-ui";
 import { ClientBalanceCard, HourChart, ProductivityMetrics, WeekdayChart } from "./insights";
 import { type Period, productivity } from "./productivity";
+import { Rewards } from "./reward-ui";
+import { systemPayload, systemSample } from "./system";
 import {
   dayKey, durationLabel, fromLocalTime, goalLabel, type StatusChange, statusHistory, statusLabels, statusOf, type Task,
   type ClientTargets,
@@ -95,6 +97,12 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
   const byCategory = breakdown(periodTasks, period, now, "category");
   const repeated = repeatedActions(periodTasks, period, now);
   const rangeLabel = ranges.find(({ id }) => id === range)!.label;
+  const periodLabel = range === "today" ? "hoy" : range === "all" ? "todo el historial" : "últimos " + rangeLabel;
+  const sample = systemSample(periodTasks);
+  const system = systemPayload(sample, periodTasks.length, periodLabel, now);
+  const scope = sample.length < periodTasks.length
+    ? "Se incluyen " + sample.length + " de " + periodTasks.length + " tareas, dando prioridad a las abiertas y sus vínculos."
+    : sample.length === 1 ? "Se incluye una tarea." : "Se incluyen " + sample.length + " tareas.";
   const signature = range + JSON.stringify(periodTasks.map((task) => [task.id, task.title, statusOf(task), task.goal, task.effort, task.client, task.recurring]));
 
   const statistics = [
@@ -110,6 +118,11 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
         {ranges.map(({ id, label }) => <button key={id} aria-pressed={range === id} onClick={() => setRange(id)}>{label}</button>)}
       </div>
 
+      <Rewards tasks={tasks} period={period} label={"Premios · " + rangeLabel} now={now} open={edit} />
+      <AIPanel key={range} kind="system" cacheKey={"system:" + range} title="Pensamiento sistémico con IA"
+        description={"Explora qué tareas desbloquean otras, dónde se acumula el trabajo y qué cambios podrían romper un ciclo de retrasos. " + scope}
+        build={() => system} signature={JSON.stringify(system)} tasks={sample} now={now} open={edit} minutesLabel="Tiempo sugerido"
+        empty={sample.length ? undefined : "No hay tareas en este periodo. Prueba con un intervalo más amplio."} />
       <h2 className="analysis-section-title">Productividad</h2>
       <ProductivityMetrics data={insight} />
       <div className="insight-grid">
@@ -123,7 +136,7 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
       <h2 className="analysis-section-title">Acciones</h2>
       <AIPanel kind="actions" cacheKey={"actions:" + range} title="Análisis de acciones con IA"
         description={"ChatGPT revisa tus tipos de acción y acciones repetidas (" + rangeLabel.toLocaleLowerCase("es") + ") y te dice qué automatizar, agrupar o reprogramar."}
-        build={() => actionsPayload(range === "today" ? "hoy" : range === "all" ? "todo el historial" : "últimos " + rangeLabel, insight, byType, byCategory, repeated,
+        build={() => actionsPayload(periodLabel, insight, byType, byCategory, repeated,
           { finished: finished.length, onTime: onTime.length, overdue })}
         signature={signature} tasks={tasks} now={now} open={edit} minutesLabel="Ahorro por semana"
         empty={periodTasks.length ? undefined : "No hay tareas en este periodo para analizar."} />
