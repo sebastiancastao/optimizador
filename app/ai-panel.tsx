@@ -2,7 +2,7 @@
 
 import { AlertTriangle, ArrowRight, CheckCircle2, Info, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { type AIEntry, type AIKind, cachedInsight, requestInsight, signatureOf } from "./ai";
+import { type AIEntry, type AIKind, cachedInsight, hasAccessCode, requestInsight, signatureOf } from "./ai";
 import SystemMap from "./system-map";
 import { durationLabel, goalLabel, type Task } from "./tasks";
 
@@ -12,7 +12,7 @@ const toneIcons = { positive: CheckCircle2, warning: AlertTriangle, neutral: Inf
  * A card that asks ChatGPT about some data and shows the answer.
  * build() is only called on request; signature should change when the answer would.
  */
-export default function AIPanel({ kind, cacheKey, title, description, build, signature, tasks, now, open, minutesLabel, compact = false, empty }: {
+export default function AIPanel({ kind, cacheKey, title, description, build, signature, tasks, now, open, minutesLabel, compact = false, empty, auto }: {
   kind: AIKind; cacheKey: string; title: string; description: string;
   build: () => object; signature: string; tasks: Task[]; now: number; open: (id: string) => void;
   /** How to read the minutes of a recommended action, e.g. "Tiempo sugerido". */
@@ -20,6 +20,11 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   compact?: boolean;
   /** When set, there is nothing to analyze yet and this explains why. */
   empty?: string;
+  /**
+   * Refresh on its own: when there is no analysis yet, or the data changed and the last one is at least this many
+   * milliseconds old. Without an access code in this tab, it asks for the code once.
+   */
+  auto?: number;
 }) {
   const [savedEntry, setEntry] = useState<AIEntry | null>(null);
   const entry = empty ? null : savedEntry;
@@ -27,6 +32,8 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   const [error, setError] = useState("");
   const [needsCode, setNeedsCode] = useState(false);
   const request = useRef<AbortController | null>(null);
+  /** The signature an automatic refresh was last attempted for, so a failure is not retried in a loop. */
+  const attempted = useRef("");
   const hashed = signatureOf(signature);
 
   useEffect(() => {
@@ -36,6 +43,15 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
     setNeedsCode(false);
     return () => request.current?.abort();
   }, [cacheKey]);
+
+  useEffect(() => {
+    if (!auto || empty || attempted.current === hashed) return;
+    const cached = cachedInsight(cacheKey);
+    if (cached && (cached.signature === hashed || Date.now() - cached.at < auto)) return;
+    attempted.current = hashed;
+    void generate();
+    // generate() only reads the latest props; now re-checks the age of the analysis as time passes.
+  }, [auto, empty, cacheKey, hashed, now]);
 
   async function generate(code?: string) {
     request.current?.abort();
@@ -70,6 +86,9 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
         </button>}
       </div>
 
+      {needsCode && !empty && auto && (
+        <p className="ai-empty">Pulso mantiene este análisis al día por su cuenta. Escribe tu código privado una vez y se actualizará solo mientras esta pestaña siga abierta.</p>
+      )}
       {needsCode && !empty && (
         <form className="ai-access" onSubmit={(event) => {
           event.preventDefault();
@@ -87,14 +106,18 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
       {error && <p className="ai-error" role="alert"><AlertTriangle size={15} aria-hidden="true" />{error}</p>}
       {empty && <p className="ai-empty">{empty}</p>}
       {!empty && !entry && !error && !loading && !needsCode && (
-        <p className="ai-empty">{kind === "system" ? "El análisis incluye descripciones, clientes, pasos pendientes, tiempos y premios." : "ChatGPT revisará estos datos y te dará conclusiones y próximos pasos."} Los datos de tus tareas se envían a OpenAI solo cuando pulsas el botón.</p>
+        <p className="ai-empty">{kind === "system" ? "El análisis incluye tus hábitos y sus efectos, descripciones, clientes, pasos pendientes, tiempos y premios." : "ChatGPT revisará estos datos y te dará conclusiones y próximos pasos."} {auto
+            ? "Los datos de tus tareas se envían a OpenAI cuando el análisis se actualiza."
+            : "Los datos de tus tareas se envían a OpenAI solo cuando pulsas el botón."}</p>
       )}
       {!entry && map}
       {loading && !entry && <div className="ai-skeleton" aria-hidden="true"><i /><i /><i /></div>}
 
       {entry && (
         <div className={"ai-result" + (loading ? " loading" : "")}>
-          {stale && !loading && <p className="ai-stale"><Info size={14} aria-hidden="true" />Tus datos cambiaron desde este análisis. Pulsa «Actualizar» para rehacerlo.</p>}
+          {stale && !loading && <p className="ai-stale"><Info size={14} aria-hidden="true" />Tus datos cambiaron desde este análisis. {auto && hasAccessCode()
+            ? "Se actualizará solo " + (entry.at + auto > now ? "en unos " + durationLabel(Math.ceil((entry.at + auto - now) / 60_000)) : "en breve") + ", o pulsa «Actualizar»."
+            : "Pulsa «Actualizar» para rehacerlo."}</p>}
           <p className="ai-headline">{entry.result.headline}</p>
           {entry.result.summary && <p className="ai-summary">{entry.result.summary}</p>}
           {map}

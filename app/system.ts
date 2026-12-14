@@ -3,6 +3,10 @@ import {
   categories, clientOf, clockTime, dayKey, elapsed, isAgentTask, qualityKinds, statusLabels, statusOf, subtaskProgress, type Task,
 } from "./tasks";
 
+/** Where the automatic systemic analysis is cached, and how old it must be before new data triggers another one. */
+export const SYSTEM_CACHE_KEY = "system:auto";
+export const SYSTEM_REFRESH = 4 * 3_600_000;
+
 // Keep descriptions and steps within the AI route's request budget. Prefer current work and keep linked pairs together.
 const limit = 40;
 export function systemSample(periodTasks: Task[]) {
@@ -25,12 +29,13 @@ export function systemSample(periodTasks: Task[]) {
 const localTime = (at?: number | null) => at == null ? null : dayKey(at) + " " + clockTime(at);
 
 /** Only send the selected tasks. Leave out raw timers, status history and references outside this period. */
-export function systemPayload(sample: Task[], total: number, periodLabel: string, now: number) {
+export function systemPayload<P extends object>(sample: Task[], total: number, periodLabel: string, now: number, patterns?: P) {
   const ids = new Set(sample.map((task) => task.id));
   return {
     periodo: periodLabel,
     hoy: dayKey(now),
     totalEnPeriodo: total,
+    ...(patterns && { patrones: patterns }),
     tareas: sample.map((task) => {
       const reason = rewardReason(task);
       const { done, total } = subtaskProgress(task);

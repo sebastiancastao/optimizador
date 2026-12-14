@@ -7,9 +7,11 @@ import { actionsPayload, breakdown, repeatedActions, tasksInPeriod } from "./act
 import AIPanel from "./ai-panel";
 import { TaskSubtitle } from "./client-ui";
 import { ClientBalanceCard, HourChart, ProductivityMetrics, WeekdayChart } from "./insights";
+import { patternsPayload, type Findings } from "./patterns";
 import { type Period, productivity } from "./productivity";
 import { Rewards } from "./reward-ui";
-import { systemPayload, systemSample } from "./system";
+import { SYSTEM_CACHE_KEY, SYSTEM_REFRESH, systemPayload, systemSample } from "./system";
+import SystemInsights from "./system-insights";
 import {
   dayKey, durationLabel, fromLocalTime, goalLabel, type StatusChange, statusHistory, statusLabels, statusOf, type Task,
   type ClientTargets,
@@ -77,9 +79,11 @@ const average = (values: number[]) => values.length ? Math.round(values.reduce((
 const niceSteps = [5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 10080, 20160, 43200];
 const niceScale = (value: number) => niceSteps.find((step) => step >= value) ?? Math.ceil(value / 43200) * 43200;
 
-export default function Analysis({ tasks, now, edit, start, clientTargets, saveClientTargets }: {
+export default function Analysis({ tasks, now, edit, start, clientTargets, saveClientTargets, findings }: {
   tasks: Task[]; now: number; edit: (id: string) => void; start: (id: string) => void;
   clientTargets: ClientTargets; saveClientTargets: (targets: ClientTargets) => void;
+  /** Habits, routines and day patterns, computed by the workspace. */
+  findings: Findings;
 }) {
   const [range, setRange] = useState<Range>("week");
   const rows = analysisRows(tasks, now, range);
@@ -98,11 +102,19 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
   const repeated = repeatedActions(periodTasks, period, now);
   const rangeLabel = ranges.find(({ id }) => id === range)!.label;
   const periodLabel = range === "today" ? "hoy" : range === "all" ? "todo el historial" : "últimos " + rangeLabel;
-  const sample = systemSample(periodTasks);
-  const system = systemPayload(sample, periodTasks.length, periodLabel, now);
-  const scope = sample.length < periodTasks.length
-    ? "Se incluyen " + sample.length + " de " + periodTasks.length + " tareas, dando prioridad a las abiertas y sus vínculos."
-    : sample.length === 1 ? "Se incluye una tarea." : "Se incluyen " + sample.length + " tareas.";
+  // The systemic analysis keeps its own scope, so it can stay up to date whatever period you look at.
+  const systemTasks = tasksInPeriod(tasks, periodFor("month", now), now);
+  const sample = systemSample(systemTasks);
+  const systemSignature = JSON.stringify([
+    sample.map((task) => [task.id, task.title, statusOf(task), task.goal, task.effort, task.client, task.recurring]),
+    findings.factors.map((factor) => {
+      const main = factor.main && factor.effects[factor.main];
+      return [factor.id, factor.main, main ? Math.round((main.change ?? 0) * 10) : null, factor.frequency?.days];
+    }),
+  ]);
+  const scope = (sample.length < systemTasks.length
+    ? "Incluye " + sample.length + " de tus " + systemTasks.length + " tareas de los últimos 30 días"
+    : "Incluye tus tareas de los últimos 30 días") + " y los patrones de tus últimos " + findings.windowDays + " días.";
   const signature = range + JSON.stringify(periodTasks.map((task) => [task.id, task.title, statusOf(task), task.goal, task.effort, task.client, task.recurring]));
 
   const statistics = [
@@ -114,15 +126,20 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
 
   return (
     <div className="analysis">
+      <h2 className="analysis-section-title">Pensamiento sistémico</h2>
+      <SystemInsights findings={findings} open={edit} />
+      <AIPanel kind="system" cacheKey={SYSTEM_CACHE_KEY} title="Pensamiento sistémico con IA" auto={SYSTEM_REFRESH}
+        description={"Se actualiza solo cuando cambian tus datos: conecta tus hábitos, tareas y retrasos en ciclos y propone experimentos. " + scope}
+        build={() => systemPayload(sample, systemTasks.length, "últimos 30 días", now, patternsPayload(findings))}
+        signature={systemSignature} tasks={sample} now={now} open={edit} minutesLabel="Tiempo sugerido"
+        empty={sample.length ? undefined : "No hay tareas en los últimos 30 días. Registra algunas para que Pulso pueda analizar tu sistema."} />
+
+      <h2 className="analysis-section-title">Por periodo</h2>
       <div className="range-filter" role="group" aria-label="Periodo del análisis">
         {ranges.map(({ id, label }) => <button key={id} aria-pressed={range === id} onClick={() => setRange(id)}>{label}</button>)}
       </div>
 
       <Rewards tasks={tasks} period={period} label={"Premios · " + rangeLabel} now={now} open={edit} />
-      <AIPanel key={range} kind="system" cacheKey={"system:" + range} title="Pensamiento sistémico con IA"
-        description={"Explora qué tareas desbloquean otras, dónde se acumula el trabajo y qué cambios podrían romper un ciclo de retrasos. " + scope}
-        build={() => system} signature={JSON.stringify(system)} tasks={sample} now={now} open={edit} minutesLabel="Tiempo sugerido"
-        empty={sample.length ? undefined : "No hay tareas en este periodo. Prueba con un intervalo más amplio."} />
       <h2 className="analysis-section-title">Productividad</h2>
       <ProductivityMetrics data={insight} />
       <div className="insight-grid">

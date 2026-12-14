@@ -5,8 +5,9 @@ import {
   Clock3, Copy, FileText, Flag, LayoutGrid, ListChecks, Mail, MoreHorizontal,
   Pause, Pencil, Play, Plus, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
 } from "lucide-react";
-import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import ActionRecommendations from "./action-recommendations";
+import { cachedInsight } from "./ai";
 import Analysis from "./analysis";
 import { ClientDot, ClientsContext, clientStyle, ClientTag, TaskSubtitle } from "./client-ui";
 import {
@@ -19,10 +20,13 @@ import { DAY, dayHeading, dayWord, focusOnDay, tasksForDay } from "./day";
 import { DayNav, DayOverview, type DayScope } from "./day-nav";
 import HandwritingReader from "./handwriting-reader";
 import ParallelTimeline from "./parallel-timeline";
+import { systemFindings } from "./patterns";
 import { type QualityLinks, qualityLinks, type QualityOption, qualityOptions, qualityState, qualityTaskFields, reviewOf } from "./quality";
 import QualityPanel from "./quality-dialog";
 import { RewardBadge, RewardField, Rewards } from "./reward-ui";
 import { REWARD_POINTS, rewardReason } from "./rewards";
+import { SYSTEM_CACHE_KEY } from "./system";
+import SystemInsights from "./system-insights";
 import {
   agentPrompt, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientOf, clockTime, dayKey, durationLabel, elapsed,
   type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
@@ -101,6 +105,8 @@ export default function Workspace() {
   const [dayScope, setDayScope] = useState<DayScope>("day");
   const [storageError, setStorageError] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>("local");
+  /** The headline of the last automatic systemic analysis, read after mount since it lives in this browser. */
+  const [systemHeadline, setSystemHeadline] = useState("");
   const hasActiveTask = data.tasks.some((task) => task.runningSince !== null);
 
   const latestData = useCallback(() => {
@@ -407,6 +413,12 @@ export default function Workspace() {
   const nextTask = tasks.find((task) => statusOf(task) === "pending" && !isAgentTask(task));
   const suggestions = opportunitiesFor(tasks, now);
   const savedMinutes = suggestions.reduce((sum, { savedMinutes }) => sum + (savedMinutes ?? 0), 0);
+  // Habits, routines and day patterns are recomputed when the tasks change, and at most every 5 minutes while a timer runs.
+  const patternClock = Math.floor(now / (5 * minute));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const findings = useMemo(() => systemFindings(tasks, now), [tasks, patternClock]);
+  // Refreshed on each view change, so coming back from Análisis shows a new analysis.
+  useEffect(() => setSystemHeadline(cachedInsight(SYSTEM_CACHE_KEY)?.result.headline ?? ""), [view]);
   const currentView = navigation.find(({ id }) => id === view)!;
   const today = dayKey(now);
   const date = selectedDay || today;
@@ -504,6 +516,7 @@ export default function Workspace() {
                 <div className="dashboard-main">
                   {date === today && <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />}
                   {recommendations}
+                  {date === today && <SystemInsights findings={findings} open={openTask} compact aiHeadline={systemHeadline || undefined} />}
                   <DayOverview tasks={tasks} dayTasks={dayTasks} date={date} now={now} edit={openTask} />
                   <ParallelTimeline tasks={tasks} now={now} date={date} compact edit={openTask} track={track} />
                   <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} />
@@ -530,7 +543,7 @@ export default function Workspace() {
           {view === "paralelo" && <ParallelTimeline tasks={tasks} now={now} edit={openTask} track={track} />}
           {view === "automatizacion" && <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} expanded />}
           {view === "analisis" && <Analysis tasks={tasks} now={now} edit={openTask} start={(id) => track(id, "start")}
-            clientTargets={data.settings?.clientTargets ?? {}} saveClientTargets={saveClientTargets} />}
+            clientTargets={data.settings?.clientTargets ?? {}} saveClientTargets={saveClientTargets} findings={findings} />}
         </main>
       </div>
 

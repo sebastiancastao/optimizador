@@ -1,0 +1,53 @@
+/* Habits, routines and their consequences (Resumen, Análisis) */
+.system-insights { min-width: 0; padding: 16px 19px; }
+.system-insights-heading { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; }
+.system-insights-heading > div { flex: 1 1 260px; min-width: 0; }
+.system-insights-heading h2 { font-size: 1.105rem; line-height: 1.2; letter-spacing: -.025em; font-weight: 735; }
+.system-insights-heading p { margin-top: 4px; color: var(--muted); font-size: .8125rem; }
+.system-insights-heading .button { min-height: 36px; margin-left: auto; }
+.system-ai-headline { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; padding: 8px 10px; border-radius: 9px; background: #f5f1ff; color: #4a3a9c; font-size: .8125rem; font-weight: 620; line-height: 1.45; }
+.system-ai-headline svg { flex: none; margin-top: 3px; }
+
+.system-actions { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
+.system-insights:not(.compact) .system-actions { margin-top: 0; }
+.system-actions li { display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px; border-radius: 10px; background: #f5f6fa; color: #3f465c; font-size: .8125rem; line-height: 1.45; }
+.system-actions li > svg { flex: none; margin-top: 2px; color: #6b7389; }
+.system-actions li > span { display: grid; gap: 2px; min-width: 0; }
+.system-actions strong { color: #2a2f42; font-size: .875rem; }
+.system-actions .link-button { display: inline-flex; align-items: center; gap: 3px; justify-self: start; margin-top: 2px; font-size: .75rem; }
+.system-actions li.positive { background: #ecf8f2; }
+.system-actions li.positive > svg { color: #1c7752; }
+.system-actions li.warning { background: #fff5e2; }
+.system-actions li.warning > svg { color: #a26312; }
+
+.factor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 12px; }
+.factor-card { display: grid; align-content: start; gap: 9px; min-width: 0; padding: 13px 14px; border: 1px solid var(--border); border-radius: 11px; background: #fbfbfe; }
+.factor-card header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.factor-card h3 { flex: 1 1 auto; min-width: 0; color: #2a2f42; font-size: .9375rem; font-weight: 720; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.factor-kind, .factor-confidence { padding: 1px 7px; border-radius: 6px; font-size: .6875rem; font-weight: 680; white-space: nowrap; }
+.factor-kind { background: #eeedff; color: #4c45cb; }
+.factor-confidence { background: #eef0f5; color: #5c6479; }
+.factor-confidence.media { background: #e5f2fb; color: #22608f; }
+.factor-confidence.alta { background: #e5f8ef; color: #17825b; }
+.factor-facts { display: flex; flex-wrap: wrap; gap: 4px 12px; color: #4b5369; font-size: .75rem; font-weight: 600; }
+.factor-facts span { display: inline-flex; align-items: center; gap: 4px; }
+.factor-facts .up { color: #17825b; }
+.factor-facts .down { color: #a8323f; }
+.factor-effects { width: 100%; border-collapse: collapse; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.factor-effects th, .factor-effects td { padding: 5px 4px; border-top: 1px solid #eceef5; text-align: right; vertical-align: top; }
+.factor-effects thead th { border-top: 0; color: #6e788d; font-size: .6875rem; font-weight: 650; }
+.factor-effects th[scope="row"], .factor-effects thead th:first-child { color: #414860; font-weight: 620; text-align: left; }
+.factor-effects td { color: #2a2f42; font-weight: 650; white-space: nowrap; }
+.factor-effects td small { display: block; color: #8a92a5; font-size: .625rem; font-weight: 520; }
+.factor-effects tr.main th[scope="row"] { color: #2a2f42; font-weight: 720; }
+.factor-change { display: inline-block; padding: 1px 6px; border-radius: 6px; font-weight: 700; }
+.factor-change.up { background: #e5f8ef; color: #17825b; }
+.factor-change.down { background: #fdecee; color: #a8323f; }
+.factor-change.flat { background: transparent; color: #8a92a5; font-weight: 560; }
+.factor-timing { color: #4b5369; font-size: .75rem; line-height: 1.45; }
+.factor-card > .link-button { display: inline-flex; align-items: center; gap: 3px; justify-self: start; font-size: .75rem; }
+
+@media (max-width: 560px) {
+  .system-insights-heading .button { margin-left: 0; }
+  .factor-effects thead th:not(:first-child) { font-size: .625rem; }
+}
