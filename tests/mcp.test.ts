@@ -5,6 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { POST } from "../app/api/mcp/[token]/route";
+import * as workspaceRoute from "../app/api/workspace/route";
 import { createServer } from "../mcp/server";
 import { dayKey, type Task } from "../app/tasks";
 
@@ -111,4 +112,48 @@ test("the remote endpoint hides itself without the right token and speaks MCP ov
   assert.equal(db.tasks()[0].title, "Desde Claude");
   assert.equal(globalThis.fetch, supabaseFetch);
   await client.close();
+});
+
+test("the hosted sync needs the private code once per device and shares the workspace with the MCP connector", async (t) => {
+  const code = "codigo-privado";
+  Object.assign(process.env, {
+    PULSO_AI_CODE_SHA256: createHash("sha256").update(code).digest("hex"),
+    SUPABASE_URL: "https://test.supabase.co", SUPABASE_SECRET_KEY: "sb_secret_test", PULSO_LOCAL_USER_ID: "test",
+  });
+  const db = fakeSupabase(t);
+  const url = "https://pulso.example/api/workspace";
+  const host = { host: "pulso.example" };
+
+  const locked = await workspaceRoute.GET(new Request(url, { headers: { ...host, "oai-authenticated-user-id": "intruso" } }));
+  assert.equal(locked.status, 401);
+  assert.equal((await locked.json()).error, "sync_code_required");
+
+  const post = (body: object, headers: Record<string, string> = {}) => workspaceRoute.POST(new Request(url, {
+    method: "POST", headers: { ...host, "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+  }));
+  assert.equal((await post({ code: "otro" })).status, 401);
+  assert.equal((await post({ code }, { origin: "https://evil.example" })).status, 403);
+  const connected = await post({ code });
+  assert.equal(connected.status, 200);
+  const cookie = connected.headers.get("set-cookie")!;
+  assert.match(cookie, /HttpOnly/);
+  assert.match(cookie, /Secure/);
+  assert.match(cookie, /SameSite=Strict/);
+
+  const session = { ...host, cookie: cookie.split(";")[0] };
+  const task = {
+    id: "1b4e28ba-2fa1-11d2-883f-0016d3cca427", title: "Desde el navegador", description: "", category: "focus", client: null,
+    goal: null, effort: null, recurring: false, createdAt: 1, startedAt: null, finishedAt: null, runningSince: null, sessions: [],
+  };
+  const upload = await workspaceRoute.PATCH(new Request(url, {
+    method: "PATCH", headers: { ...session, "content-type": "application/json" },
+    body: JSON.stringify({ changes: [{ id: task.id, task, changedAt: 1 }] }),
+  }));
+  assert.equal(upload.status, 200);
+  assert.equal((await upload.json()).tasks[0].title, "Desde el navegador");
+  assert.equal((await workspaceRoute.GET(new Request(url, { headers: session }))).status, 200);
+
+  const { call } = await connect();
+  assert.equal((await call("pulso_buscar_tareas", { estado: "todas" })).data.tareas[0].titulo, "Desde el navegador");
+  assert.equal(db.tasks().length, 1);
 });

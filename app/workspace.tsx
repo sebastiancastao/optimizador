@@ -14,7 +14,7 @@ import {
   renameClientInTasks, saveClient,
 } from "./clients";
 import ClientsView, { ClientEditor } from "./clients-view";
-import { acceptUpload, changeSettings, type CloudStatus, queueChanges, syncWorkspace } from "./cloud";
+import { acceptUpload, changeSettings, type CloudStatus, connectDevice, queueChanges, syncWorkspace } from "./cloud";
 import { DAY, dayHeading, dayWord, focusOnDay, tasksForDay } from "./day";
 import { DayNav, DayOverview, type DayScope } from "./day-nav";
 import HandwritingReader from "./handwriting-reader";
@@ -453,7 +453,8 @@ export default function Workspace() {
   };
   const syncLabel = cloudStatus === "saved"
     ? data.cloud?.pending.length ? "Sincronizando con Supabase" : "Guardado en Supabase"
-    : cloudStatus === "pending" ? "Guardado local · Sincronización pendiente" : "Guardado local";
+    : cloudStatus === "pending" ? "Guardado local · Sincronización pendiente"
+    : cloudStatus === "locked" ? "Guardado local · Dispositivo sin conectar" : "Guardado local";
 
   return (
     <ClientsContext.Provider value={registry}>
@@ -500,6 +501,7 @@ export default function Workspace() {
 
           {storageError && <p className="storage-error" role="alert">El navegador no pudo guardar los cambios. Mantén esta pestaña abierta para conservar tus tareas durante la sesión.</p>}
           {cloudStatus === "pending" && <p className="sync-notice" role="status">Tus cambios se guardan en este navegador mientras se recupera la conexión con Supabase.</p>}
+          {cloudStatus === "locked" && <ConnectDevice connected={() => { setToast("Dispositivo conectado. Sincronizando tus tareas…"); requestSync.current(); }} />}
 
           {view === "resumen" && (
             <>
@@ -583,6 +585,30 @@ export default function Workspace() {
       )}</div>
     </div>
     </ClientsContext.Provider>
+  );
+}
+
+/** Shown when the hosted app can sync but this device has not given the private code yet. */
+function ConnectDevice({ connected }: { connected: () => void }) {
+  const [state, setState] = useState<"idle" | "busy" | "invalid" | "error">("idle");
+  return (
+    <form className="sync-notice connect-device" onSubmit={async (event) => {
+      event.preventDefault();
+      const code = String(new FormData(event.currentTarget).get("code")).trim();
+      if (!code) return;
+      setState("busy");
+      const result = await connectDevice(code);
+      if (result === "connected") connected();
+      else setState(result);
+    }}>
+      <p>Tus tareas están solo en este navegador. Conecta este dispositivo con tu código privado para verlas en todos tus dispositivos y en Claude.</p>
+      <label>Código privado de Pulso
+        <input type="password" name="code" required autoComplete="current-password" maxLength={128} disabled={state === "busy"} />
+      </label>
+      <button className="button primary" type="submit" disabled={state === "busy"}>{state === "busy" ? "Conectando…" : "Conectar"}</button>
+      {state === "invalid" && <p role="alert">Código incorrecto.</p>}
+      {state === "error" && <p role="alert">No se pudo conectar. Inténtalo de nuevo.</p>}
+    </form>
   );
 }
 

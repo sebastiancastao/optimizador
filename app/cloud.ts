@@ -2,7 +2,8 @@ import {
   type CloudChange, type CloudState, isAgentTask, isExampleTask, settingsFrom, type Task, type WorkspaceData, type WorkspaceSettings, trackTask,
 } from "./tasks";
 
-export type CloudStatus = "local" | "saved" | "pending";
+/** locked: the server syncs, but this device has not been connected with the private code yet. */
+export type CloudStatus = "local" | "saved" | "pending" | "locked";
 
 /** Settings as JSON with a fixed key order, to tell whether they changed. */
 const settingsJson = (settings: WorkspaceSettings | undefined) => JSON.stringify(settingsFrom(settings));
@@ -83,6 +84,19 @@ export function acceptUpload(
   };
 }
 
+/** Sends the private code once so the server remembers this device. */
+export async function connectDevice(code: string): Promise<"connected" | "invalid" | "error"> {
+  try {
+    const response = await fetch("/api/workspace", {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }),
+    });
+    return response.ok ? "connected" : response.status === 401 ? "invalid" : "error";
+  } catch {
+    return "error";
+  }
+}
+
 export async function syncWorkspace(data: WorkspaceData, signal: AbortSignal) {
   const changes = nextUpload(data);
   const settings = data.cloud?.settingsPending ? data.settings : undefined;
@@ -97,6 +111,7 @@ export async function syncWorkspace(data: WorkspaceData, signal: AbortSignal) {
     } : {}),
     signal,
   });
+  if (response.status === 401 && (await response.json().catch(() => null))?.error === "sync_code_required") return { status: "locked" } as const;
   if (response.status === 404 || response.status === 401) return { status: "local" } as const;
   if (!response.ok) return { status: "pending" } as const;
   const result = await response.json() as { tasks?: Task[]; revision?: number; settings?: unknown };

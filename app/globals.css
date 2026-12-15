@@ -393,3 +393,9 @@ h1, h2, h3, p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
 }
+.connect-device { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 10px; }
+.connect-device > p { flex: 1 1 100%; }
+.connect-device label { flex: 1 1 220px; font-weight: 650; }
+.connect-device input { display: block; width: 100%; margin-top: 4px; min-height: 38px; padding: 6px 9px; border: 1px solid #e6d3ad; border-radius: 8px; background: #fff; font-size: 1rem; }
+.connect-device .button { min-height: 38px; }
+.connect-device [role="alert"] { color: #a12b39; font-weight: 600; }
