@@ -5,8 +5,6 @@
 .system-insights-heading h2 { font-size: 1.105rem; line-height: 1.2; letter-spacing: -.025em; font-weight: 735; }
 .system-insights-heading p { margin-top: 4px; color: var(--muted); font-size: .8125rem; }
 .system-insights-heading .button { min-height: 36px; margin-left: auto; }
-.system-ai-headline { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; padding: 8px 10px; border-radius: 9px; background: #f5f1ff; color: #4a3a9c; font-size: .8125rem; font-weight: 620; line-height: 1.45; }
-.system-ai-headline svg { flex: none; margin-top: 3px; }
 
 .system-actions { display: grid; gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
 .system-insights:not(.compact) .system-actions { margin-top: 0; }

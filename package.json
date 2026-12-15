@@ -9,15 +9,19 @@
     "build": "next build && node scripts/build-worker.mjs",
     "start": "node scripts/start.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "tsc tests/recommendations.test.ts tests/ai.test.ts tests/rewards.test.ts tests/system.test.ts tests/patterns.test.ts --target es2022 --module commonjs --allowJs --strict --skipLibCheck --outDir .next/test-build && node --test .next/test-build/tests/*.test.js"
+    "test": "tsc tests/recommendations.test.ts tests/ai.test.ts tests/rewards.test.ts tests/system.test.ts tests/patterns.test.ts tests/mcp.test.ts --target es2022 --module nodenext --moduleResolution nodenext --allowJs --strict --skipLibCheck --outDir .next/test-build && node --test .next/test-build/tests/*.test.js",
+    "mcp": "node mcp/start.mjs",
+    "mcp:build": "tsc -p mcp"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@paddleocr/paddleocr-js": "0.4.2",
     "lucide-react": "^0.577.0",
     "next": "^16.2.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

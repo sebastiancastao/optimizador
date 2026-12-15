@@ -19,9 +19,6 @@ const CACHE_LIMIT = 16;
 // Reuse a successful code across panels until this tab reloads. Never persist it.
 let tabCode = "";
 
-/** Whether this tab already has a working access code, so an analysis can run without asking. */
-export const hasAccessCode = () => tabCode !== "";
-
 const errorMessages: Record<string, string> = {
   ai_unconfigured: "Falta configurar OPENAI_API_KEY en el servidor.",
   ai_access_unconfigured: "El acceso privado a la IA no está configurado en este servidor.",

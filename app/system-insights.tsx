@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, ArrowRight, CheckCircle2, Info, Sparkles, TrendingDown, TrendingUp, Waypoints } from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, Info, TrendingDown, TrendingUp, Waypoints } from "lucide-react";
 import {
   changeLabel, type Comparison, effectLabels, type EffectId, type Factor, factorKindLabels, type Findings, isClear, MIN_DAYS,
 } from "./patterns";
@@ -109,8 +109,8 @@ function FactorCard({ factor, open }: { factor: Factor; open: (id: string) => vo
 }
 
 /** What your habits, routines and day patterns do to your work, computed on its own from your history. */
-export default function SystemInsights({ findings, open, compact = false, aiHeadline }: {
-  findings: Findings; open: (id: string) => void; compact?: boolean; aiHeadline?: string;
+export default function SystemInsights({ findings, open, compact = false }: {
+  findings: Findings; open: (id: string) => void; compact?: boolean;
 }) {
   const ready = findings.workDays >= MIN_DAYS;
   return (
@@ -126,7 +126,6 @@ export default function SystemInsights({ findings, open, compact = false, aiHead
         </div>
         {compact && <a className="button secondary" href="#analisis">Ver el análisis<ArrowRight size={15} aria-hidden="true" /></a>}
       </div>
-      {aiHeadline && <p className="system-ai-headline"><Sparkles size={14} aria-hidden="true" />{aiHeadline}</p>}
       {!ready && (
         <p className="ai-empty">
           Registra tu tiempo durante al menos {MIN_DAYS} días de trabajo para ver patrones. Incluye tus hábitos, como el ejercicio o el descanso,

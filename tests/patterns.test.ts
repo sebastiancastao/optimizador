@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { habitOf, isClear, MIN_DAYS, patternsPayload, systemFindings } from "../app/patterns";
-import { systemPayload } from "../app/system";
 import { dayKey, fromLocalTime, newTask, type Task } from "../app/tasks";
 
 const minute = 60_000;
@@ -82,10 +81,10 @@ test("suggests tracking habits when none are recorded, and today does not count"
   assert.equal(findings.workDays, 40);
 });
 
-test("sends the patterns to the AI in a compact form", () => {
+test("summarizes the patterns in a compact form", () => {
   const findings = systemFindings(history(), now);
-  const data = systemPayload([], 0, "últimos 30 días", now, patternsPayload(findings));
-  const exercise = data.patrones!.factores.find(({ nombre }) => nombre === "Ejercicio")!;
+  const data = patternsPayload(findings);
+  const exercise = data.factores.find(({ nombre }) => nombre === "Ejercicio")!;
   assert.equal(exercise.frecuencia!.horaHabitual, "06:30");
   assert.equal(exercise.efectos["Trabajo ese día"].claro, true);
   assert.ok(JSON.stringify(data).length < 20_000);

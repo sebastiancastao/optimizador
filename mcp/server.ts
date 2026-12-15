@@ -1,0 +1,461 @@
+// Pulso MCP server: lets Claude read and update your Pulso workspace over stdio.
+// It goes through the same sync API as the app (worker/workspace-api.mjs), so tasks are validated and merged
+// exactly as when the app saves them, and changes show up in the app at its next sync.
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { workspaceApi } from "../worker/workspace-api.mjs";
+import { actionTypeLabels, breakdown, minutesIn, repeatedActions, tasksInPeriod } from "../app/actions";
+import { DAY, focusOnDay, tasksForDay, timeOnDay } from "../app/day";
+import { changeLabel, effectLabels, type EffectId, factorKindLabels, isClear, systemFindings } from "../app/patterns";
+import { type Period, productivity } from "../app/productivity";
+import {
+  categories, type Category, clientOf, clockTime, dayKey, elapsed, fromLocalTime, isAgentTask, newSubtask, newTask, qualityKinds,
+  recordStatusChanges, setTaskStatus, statusHistory, statusLabels, statusOf, subtaskProgress, type Task, type TaskStatus, trackTask,
+} from "../app/tasks";
+
+type Env = Record<string, string | undefined>;
+const minute = 60_000;
+
+class PulsoError extends Error {}
+
+const syncErrors: Record<string, string> = {
+  sync_unconfigured: "Faltan SUPABASE_URL y SUPABASE_SECRET_KEY en el .env de Pulso.",
+  migration_required: "Falta aplicar las migraciones de Supabase de Pulso.",
+  sync_unavailable: "No se pudo contactar con Supabase. Inténtalo de nuevo en un momento.",
+  workspace_conflict: "Otro dispositivo guardó cambios a la vez. Vuelve a intentarlo.",
+  invalid_changes: "Pulso rechazó los datos de la tarea (revisa longitudes y fechas).",
+};
+
+// ---------- Workspace access ----------
+
+async function sync(env: Env, method: "GET" | "PATCH", body?: object) {
+  const owner = env.PULSO_LOCAL_USER_ID || "local";
+  const response = await workspaceApi(new Request("http://localhost/api/workspace", {
+    method,
+    headers: { "oai-authenticated-user-id": owner, ...(body ? { "content-type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  }), env);
+  const result = await response.json().catch(() => null) as { tasks?: Task[]; error?: string } | null;
+  if (!response.ok || !Array.isArray(result?.tasks)) {
+    throw new PulsoError(syncErrors[result?.error ?? ""] ?? "Error al acceder a Pulso (" + (result?.error ?? response.status) + ").");
+  }
+  return result.tasks.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+const load = (env: Env) => sync(env, "GET");
+
+/** Uploads the tasks that changed between two snapshots, with their status history updated. */
+async function save(env: Env, previous: Task[], next: Task[], now: number) {
+  const before = new Map(previous.map((task) => [task.id, task]));
+  const logged = recordStatusChanges(previous, next, now);
+  const changes = logged.filter((task) => before.get(task.id) !== task).map((task) => ({ id: task.id, task, changedAt: Date.now() }));
+  if (!changes.length) return previous;
+  return sync(env, "PATCH", { changes });
+}
+
+// ---------- Formatting ----------
+
+const localTime = (at?: number | null) => at == null ? null : dayKey(at) + " " + clockTime(at);
+const round = (value: number | null | undefined) => value == null ? null : Math.round(value);
+
+function parseLocal(value: string, defaultTime: string) {
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{1,2}:\d{2}))?$/.exec(value.trim());
+  if (!match) throw new PulsoError("Fecha no válida: «" + value + "». Usa AAAA-MM-DD o AAAA-MM-DD HH:MM (hora de Bogotá).");
+  const time = (match[2] ?? defaultTime).padStart(5, "0");
+  const at = fromLocalTime(match[1], time);
+  if (!Number.isFinite(at)) throw new PulsoError("Fecha no válida: «" + value + "».");
+  return at;
+}
+
+function taskSummary(task: Task, now: number) {
+  const { done, total } = subtaskProgress(task);
+  return {
+    id: task.id,
+    titulo: task.title,
+    cliente: clientOf(task),
+    categoria: categories[task.category],
+    estado: statusLabels[statusOf(task)],
+    responsable: isAgentTask(task) ? "agente de IA" : "yo",
+    horaMeta: localTime(task.goal),
+    vencida: task.goal !== null && task.finishedAt === null && task.goal < now,
+    inicioPrevisto: localTime(task.plannedStart),
+    terminada: localTime(task.finishedAt),
+    minutosPrevistos: task.effort,
+    minutosRegistrados: Math.round(elapsed(task, now) / minute),
+    recurrente: task.recurring,
+    ...(total ? { pasos: done + "/" + total } : {}),
+  };
+}
+
+function taskDetail(task: Task, tasks: Task[], now: number) {
+  const source = task.quality && tasks.find(({ id }) => id === task.quality!.of);
+  return {
+    ...taskSummary(task, now),
+    descripcion: task.description,
+    creada: localTime(task.createdAt),
+    pasos: (task.subtasks ?? []).map(({ id, title, done }) => ({ id, titulo: title, hecho: done })),
+    sesiones: [...task.sessions, ...(task.runningSince === null ? [] : [{ start: task.runningSince, end: now }])].slice(-30)
+      .map(({ start, end }) => ({ inicio: localTime(start), fin: localTime(end), minutos: Math.round((end - start) / minute) })),
+    historial: statusHistory(task).slice(-20).map(({ status, at }) => ({ estado: statusLabels[status], a: localTime(at) })),
+    mejoraDe: task.quality ? { tipo: qualityKinds[task.quality.kind], tarea: source ? source.title : task.quality.of } : null,
+  };
+}
+
+const json = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 1) }] });
+
+/** Every tool reports a readable error instead of failing the call. */
+function tool<A>(run: (args: A) => Promise<unknown>) {
+  return async (args: A) => {
+    try {
+      return json(await run(args));
+    } catch (error) {
+      const message = error instanceof PulsoError ? error.message : "Error inesperado: " + (error as Error)?.message;
+      return { content: [{ type: "text" as const, text: message }], isError: true };
+    }
+  };
+}
+
+// ---------- Schemas ----------
+
+const categoryIds = Object.keys(categories) as [Category, ...Category[]];
+const category = z.enum(categoryIds).describe(
+  "focus = trabajo profundo, admin = administración, meetings = reuniones, planning = planificación, personal = personal y hábitos (ejercicio, descanso, lectura…)");
+const localDate = z.string().describe("Fecha y hora de Bogotá: AAAA-MM-DD HH:MM (o solo AAAA-MM-DD)");
+const periodIds = ["hoy", "7d", "30d", "90d", "todo"] as const;
+
+function periodOf(id: (typeof periodIds)[number], now: number): Period {
+  const midnight = fromLocalTime(dayKey(now));
+  const days = { hoy: 1, "7d": 7, "30d": 30, "90d": 90, todo: 0 }[id];
+  return { start: days ? midnight - (days - 1) * DAY : -Infinity, end: id === "todo" ? Infinity : midnight + DAY };
+}
+
+function findTask(tasks: Task[], id: string) {
+  const task = tasks.find((item) => item.id === id);
+  if (!task) throw new PulsoError("No existe una tarea con id «" + id + "». Búscala con pulso_buscar_tareas.");
+  return task;
+}
+
+// ---------- Server ----------
+
+export function createServer(env: Env) {
+  const server = new McpServer({ name: "pulso", version: "1.0.0" }, {
+    instructions: [
+      "Pulso es la app de productividad personal del usuario: registra tareas, su tiempo con cronómetro, horas meta y clientes.",
+      "Todas las horas son de Bogotá (UTC−5). Los hábitos (ejercicio, descanso, lectura…) se registran como tareas de categoría «personal».",
+      "pulso_analisis_sistemico compara los días con y sin cada hábito, rutina o patrón: son correlaciones del historial del usuario, no causas.",
+      "Usa los ids que devuelven las herramientas; no los inventes. Antes de cambiar o terminar una tarea, confirma con el usuario si hay ambigüedad.",
+    ].join("\n"),
+  });
+  const read = { readOnlyHint: true, openWorldHint: false };
+  const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+
+  server.registerTool("pulso_resumen_dia", {
+    title: "Resumen del día",
+    description: "Las tareas de un día (hoy por defecto): estado, horas meta, tiempo registrado, lo que está en curso y lo vencido.",
+    inputSchema: { fecha: z.string().optional().describe("AAAA-MM-DD; hoy si se omite") },
+    annotations: read,
+  }, tool(async ({ fecha }: { fecha?: string }) => {
+    const now = Date.now();
+    const tasks = await load(env);
+    const date = fecha ? dayKey(parseLocal(fecha, "12:00")) : dayKey(now);
+    const day = tasksForDay(tasks, date, now);
+    const open = day.filter((task) => task.finishedAt === null);
+    return {
+      fecha: date,
+      ahora: localTime(now),
+      minutosDeFoco: Math.round(focusOnDay(tasks, date, now) / minute),
+      terminadas: day.length - open.length,
+      abiertas: open.length,
+      enCurso: tasks.filter((task) => task.runningSince !== null).map((task) => taskSummary(task, now)),
+      vencidas: tasks.filter((task) => task.goal !== null && task.goal < now && task.finishedAt === null).slice(0, 20).map((task) => taskSummary(task, now)),
+      tareas: day.map((task) => ({ ...taskSummary(task, now), minutosEseDia: Math.round(timeOnDay(task, date, now) / minute) })),
+    };
+  }));
+
+  server.registerTool("pulso_buscar_tareas", {
+    title: "Buscar tareas",
+    description: "Lista tareas con filtros (estado, cliente, texto, fechas). Devuelve ids para usar en las demás herramientas.",
+    inputSchema: {
+      estado: z.enum(["abiertas", "pendiente", "en_curso", "en_pausa", "terminada", "todas"]).optional().describe("abiertas por defecto"),
+      cliente: z.string().optional(),
+      texto: z.string().optional().describe("Busca en título y descripción"),
+      desde: z.string().optional().describe("AAAA-MM-DD: con actividad, meta o cierre desde ese día"),
+      hasta: z.string().optional().describe("AAAA-MM-DD, incluido"),
+      limite: z.number().int().min(1).max(200).optional().describe("50 por defecto"),
+    },
+    annotations: read,
+  }, tool(async (args: { estado?: string; cliente?: string; texto?: string; desde?: string; hasta?: string; limite?: number }) => {
+    const now = Date.now();
+    let tasks = await load(env);
+    const statusIds: Record<string, TaskStatus> = { pendiente: "pending", en_curso: "running", en_pausa: "paused", terminada: "done" };
+    const estado = args.estado ?? "abiertas";
+    if (estado === "abiertas") tasks = tasks.filter((task) => task.finishedAt === null);
+    else if (estado !== "todas") tasks = tasks.filter((task) => statusOf(task) === statusIds[estado]);
+    if (args.cliente) {
+      const wanted = args.cliente.trim().toLocaleLowerCase("es");
+      tasks = tasks.filter((task) => clientOf(task)?.toLocaleLowerCase("es").includes(wanted));
+    }
+    if (args.texto) {
+      const words = args.texto.toLocaleLowerCase("es").split(/\s+/).filter(Boolean);
+      tasks = tasks.filter((task) => words.every((word) => (task.title + " " + task.description).toLocaleLowerCase("es").includes(word)));
+    }
+    if (args.desde || args.hasta) {
+      const period = {
+        start: args.desde ? parseLocal(args.desde, "00:00") : -Infinity,
+        end: args.hasta ? parseLocal(args.hasta, "00:00") + DAY : Infinity,
+      };
+      tasks = tasksInPeriod(tasks, period, now);
+    }
+    const limit = args.limite ?? 50;
+    return { total: tasks.length, mostradas: Math.min(limit, tasks.length), tareas: tasks.slice(0, limit).map((task) => taskSummary(task, now)) };
+  }));
+
+  server.registerTool("pulso_ver_tarea", {
+    title: "Ver tarea",
+    description: "El detalle de una tarea: descripción, pasos, sesiones de tiempo e historial de estados.",
+    inputSchema: { id: z.string() },
+    annotations: read,
+  }, tool(async ({ id }: { id: string }) => {
+    const tasks = await load(env);
+    return taskDetail(findTask(tasks, id), tasks, Date.now());
+  }));
+
+  server.registerTool("pulso_analisis_sistemico", {
+    title: "Análisis sistémico de hábitos",
+    description: "Los hábitos (ejercicio, descanso…), rutinas y patrones del día de los últimos 90 días: con qué frecuencia y a qué hora ocurren, " +
+      "cómo cambia la productividad los días con y sin cada uno (ese día, al día siguiente, en las 3 h siguientes, tareas terminadas, metas a tiempo) " +
+      "y las acciones sistémicas que propone Pulso. Son correlaciones, no causas.",
+    inputSchema: {},
+    annotations: read,
+  }, tool(async () => {
+    const now = Date.now();
+    const findings = systemFindings(await load(env), now);
+    return {
+      ventanaDias: findings.windowDays,
+      diasDeTrabajo: findings.workDays,
+      habitosRegistrados: findings.habitsFound,
+      acciones: findings.actions.map(({ title, detail, tone, taskId }) => ({
+        titulo: title, detalle: detail, tono: { positive: "positivo", warning: "alerta", neutral: "neutral" }[tone], tareaId: taskId,
+      })),
+      factores: findings.factors.map((factor) => ({
+        nombre: factor.label,
+        tipo: factorKindLabels[factor.kind],
+        confianza: factor.confidence,
+        frecuencia: factor.frequency && {
+          diasRegistrados: factor.frequency.days,
+          vecesPorSemanaUltimas4: Math.round(factor.frequency.recentPerWeek * 10) / 10,
+          vecesPorSemanaEnLaVentana: Math.round(factor.frequency.perWeek * 10) / 10,
+          tendencia: factor.frequency.trend === null ? null : Math.round(factor.frequency.trend * 100) + " %",
+          ultimaVezHaceDias: factor.frequency.lastDaysAgo,
+          horaHabitual: factor.frequency.usualStart === null ? null : clockTime(fromLocalTime("2026-01-01") + factor.frequency.usualStart * minute),
+          diasHabituales: factor.frequency.usualDays,
+          minutosPorVez: round(factor.frequency.minutes),
+        },
+        efectos: Object.fromEntries((Object.keys(factor.effects) as EffectId[]).map((id) => {
+          const comparison = factor.effects[id]!;
+          const show = (value: number) => comparison.unit === "rate" ? Math.round(value * 100) + " %"
+            : comparison.unit === "minutes" ? Math.round(value) + " min" : Math.round(value * 10) / 10 + " tareas";
+          return [effectLabels[id], {
+            [factor.withLabel]: show(comparison.with), [factor.withoutLabel]: show(comparison.without),
+            cambio: changeLabel(comparison), dias: comparison.daysWith + " con / " + comparison.daysWithout + " sin", claro: isClear(comparison),
+          }];
+        })),
+        porHorario: factor.timing && {
+          trabajoSiEsPorLaManana: Math.round(factor.timing.morning) + " min (" + factor.timing.daysMorning + " días)",
+          trabajoSiEsMasTarde: Math.round(factor.timing.later) + " min (" + factor.timing.daysLater + " días)",
+        },
+      })),
+    };
+  }));
+
+  server.registerTool("pulso_productividad", {
+    title: "Productividad de un periodo",
+    description: "Tiempo registrado, mejor día y hora, tiempo real frente al previsto, reparto por cliente y por tipo de acción, acciones repetidas y cumplimiento de metas.",
+    inputSchema: { periodo: z.enum(periodIds).optional().describe("7d por defecto") },
+    annotations: read,
+  }, tool(async ({ periodo }: { periodo?: (typeof periodIds)[number] }) => {
+    const now = Date.now();
+    const tasks = await load(env);
+    const period = periodOf(periodo ?? "7d", now);
+    const data = productivity(tasks, now, period);
+    const periodTasks = tasksInPeriod(tasks, period, now);
+    const withGoal = periodTasks.filter((task) => task.goal !== null && task.goal >= period.start && task.goal < period.end);
+    const finished = withGoal.filter((task) => task.finishedAt !== null);
+    return {
+      periodo: periodo ?? "7d",
+      minutosRegistrados: round(data.totalMinutes),
+      diasActivos: data.activeDays,
+      mejorDia: data.bestWeekday?.label ?? null,
+      mejorHora: data.bestHour === null ? null : data.bestHour + ":00–" + (data.bestHour + 1) + ":00",
+      minutosPorHora: Object.fromEntries(data.hours.flatMap((value, hour) => value >= 1 ? [[hour + "h", Math.round(value)]] : [])),
+      promedioPorDiaDeLaSemana: Object.fromEntries(data.weekdays.map((stat) => [stat.label, Math.round(stat.average)])),
+      realFrentePrevisto: data.estimate ? Math.round(data.estimate.ratio * 100) + " % en " + data.estimate.tasks + " tareas" : null,
+      minutosPorCliente: Object.fromEntries([...data.minutesByClient].map(([client, value]) => [client, Math.round(value)])),
+      minutosSinCliente: Math.round(data.unassignedMinutes),
+      metas: {
+        conMetaEnElPeriodo: withGoal.length,
+        terminadasATiempo: finished.filter((task) => task.finishedAt! <= task.goal!).length,
+        terminadasTarde: finished.filter((task) => task.finishedAt! > task.goal!).length,
+        vencidasSinTerminar: withGoal.filter((task) => task.finishedAt === null && task.goal! < now).length,
+      },
+      porTipoDeAccion: breakdown(periodTasks, period, now, "type").map((stat) => ({
+        tipo: stat.label, tareas: stat.tasks, terminadas: stat.finished, minutos: Math.round(stat.minutes),
+        porcentajeDelTiempo: Math.round(stat.share * 100), aTiempo: stat.onTime === null ? null : Math.round(stat.onTime * 100) + " %",
+      })),
+      accionesRepetidas: repeatedActions(periodTasks, period, now).slice(0, 12).map((action) => ({
+        accion: action.label, tipo: actionTypeLabels[action.type], veces: action.tasks.length, minutosPorVez: round(action.average),
+        minutosEnElPeriodo: Math.round(action.tasks.reduce((sum, task) => sum + minutesIn(task, period, now), 0)),
+        agenteSugerido: action.agent.agent, ahorroPorVezMinutos: action.savedPerRun,
+      })),
+    };
+  }));
+
+  server.registerTool("pulso_crear_tarea", {
+    title: "Crear tarea",
+    description: "Crea una tarea en Pulso. Puede arrancar su cronómetro al crearla.",
+    inputSchema: {
+      titulo: z.string().trim().min(1).max(100),
+      categoria: category,
+      cliente: z.string().trim().max(60).optional(),
+      descripcion: z.string().max(1200).optional(),
+      horaMeta: localDate.optional().describe("Cuándo debe estar terminada (AAAA-MM-DD HH:MM, Bogotá)"),
+      inicioPrevisto: localDate.optional(),
+      minutosPrevistos: z.number().int().min(1).max(10080).optional(),
+      recurrente: z.boolean().optional(),
+      pasos: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+      porAgenteDeIA: z.boolean().optional().describe("true si la hará un agente de IA en lugar del usuario"),
+      iniciar: z.boolean().optional().describe("Arrancar el cronómetro ya"),
+    },
+    annotations: write,
+  }, tool(async (args: {
+    titulo: string; categoria: Category; cliente?: string; descripcion?: string; horaMeta?: string; inicioPrevisto?: string;
+    minutosPrevistos?: number; recurrente?: boolean; pasos?: string[]; porAgenteDeIA?: boolean; iniciar?: boolean;
+  }) => {
+    const now = Date.now();
+    const goal = args.horaMeta ? parseLocal(args.horaMeta, "23:59") : null;
+    const plannedStart = args.inicioPrevisto ? parseLocal(args.inicioPrevisto, "00:00") : null;
+    if (goal !== null && plannedStart !== null && plannedStart >= goal) throw new PulsoError("El inicio previsto debe ser anterior a la hora meta.");
+    const tasks = await load(env);
+    const task = newTask({
+      title: args.titulo, category: args.categoria, client: args.cliente || null, description: args.descripcion ?? "",
+      goal, effort: args.minutosPrevistos ?? null, recurring: args.recurrente ?? false, plannedStart,
+      execution: args.porAgenteDeIA ? "agent" : "personal", subtasks: (args.pasos ?? []).map(newSubtask), quality: null, reward: "auto",
+    }, now);
+    let next = [task, ...tasks];
+    if (args.iniciar) next = trackTask(next, task.id, "start", now);
+    const saved = await save(env, tasks, next, now);
+    return { creada: taskSummary(findTask(saved, task.id), now) };
+  }));
+
+  server.registerTool("pulso_registrar_actividad", {
+    title: "Registrar actividad pasada",
+    description: "Registra algo que ya hiciste como tarea terminada con su tiempo (p. ej., «hice ejercicio de 6:30 a 7:30»). " +
+      "Útil para los hábitos: así entran en el análisis sistémico.",
+    inputSchema: {
+      titulo: z.string().trim().min(1).max(100),
+      categoria: category,
+      inicio: localDate,
+      fin: localDate.optional().describe("Fin; o usa minutos"),
+      minutos: z.number().int().min(1).max(1440).optional(),
+      cliente: z.string().trim().max(60).optional(),
+      descripcion: z.string().max(1200).optional(),
+    },
+    annotations: write,
+  }, tool(async (args: { titulo: string; categoria: Category; inicio: string; fin?: string; minutos?: number; cliente?: string; descripcion?: string }) => {
+    const now = Date.now();
+    const start = parseLocal(args.inicio, "00:00");
+    const end = args.fin ? parseLocal(args.fin, "00:00") : args.minutos ? start + args.minutos * minute : NaN;
+    if (!Number.isFinite(end)) throw new PulsoError("Indica el fin o los minutos de la actividad.");
+    if (end <= start) throw new PulsoError("El fin debe ser posterior al inicio.");
+    if (end > now) throw new PulsoError("La actividad termina en el futuro; usa pulso_crear_tarea o el cronómetro.");
+    const tasks = await load(env);
+    const task: Task = {
+      ...newTask({
+        title: args.titulo, category: args.categoria, client: args.cliente || null, description: args.descripcion ?? "",
+        goal: null, effort: null, recurring: false, plannedStart: null, execution: "personal", subtasks: [], quality: null, reward: "auto",
+      }, start),
+      startedAt: start, finishedAt: end, sessions: [{ start, end }],
+    };
+    const saved = await save(env, tasks, [task, ...tasks], now);
+    return { registrada: taskSummary(findTask(saved, task.id), now) };
+  }));
+
+  server.registerTool("pulso_cronometro", {
+    title: "Cronómetro",
+    description: "Inicia, pausa o termina el cronómetro de una tarea. Iniciar puede pausar otra tarea si ya hay dos en curso.",
+    inputSchema: { id: z.string(), accion: z.enum(["iniciar", "pausar", "terminar"]) },
+    annotations: write,
+  }, tool(async ({ id, accion }: { id: string; accion: "iniciar" | "pausar" | "terminar" }) => {
+    const now = Date.now();
+    const tasks = await load(env);
+    const task = findTask(tasks, id);
+    if (task.finishedAt !== null) throw new PulsoError("«" + task.title + "» ya está terminada. Reábrela con pulso_actualizar_tarea.");
+    const next = trackTask(tasks, id, ({ iniciar: "start", pausar: "pause", terminar: "finish" } as const)[accion], now);
+    const paused = next.filter((item) => item.id !== id && item.runningSince === null &&
+      tasks.find(({ id: other }) => other === item.id)?.runningSince != null).map((item) => item.title);
+    const saved = await save(env, tasks, next, now);
+    return { tarea: taskSummary(findTask(saved, id), now), ...(paused.length ? { pausadas: paused } : {}) };
+  }));
+
+  server.registerTool("pulso_actualizar_tarea", {
+    title: "Actualizar tarea",
+    description: "Cambia campos de una tarea, su estado (incluido reabrirla) o marca pasos como hechos. Solo cambia lo que indiques.",
+    inputSchema: {
+      id: z.string(),
+      titulo: z.string().trim().min(1).max(100).optional(),
+      descripcion: z.string().max(1200).optional(),
+      cliente: z.string().trim().max(60).nullable().optional().describe("null o vacío para quitarlo"),
+      categoria: category.optional(),
+      horaMeta: localDate.nullable().optional().describe("null para quitarla"),
+      minutosPrevistos: z.number().int().min(1).max(10080).nullable().optional(),
+      recurrente: z.boolean().optional(),
+      estado: z.enum(["pendiente", "en_curso", "en_pausa", "terminada"]).optional(),
+      pasosHechos: z.array(z.string()).optional().describe("ids o títulos de pasos a marcar como hechos"),
+      pasosNuevos: z.array(z.string().trim().min(1).max(200)).optional(),
+    },
+    annotations: write,
+  }, tool(async (args: {
+    id: string; titulo?: string; descripcion?: string; cliente?: string | null; categoria?: Category; horaMeta?: string | null;
+    minutosPrevistos?: number | null; recurrente?: boolean; estado?: "pendiente" | "en_curso" | "en_pausa" | "terminada";
+    pasosHechos?: string[]; pasosNuevos?: string[];
+  }) => {
+    const now = Date.now();
+    const tasks = await load(env);
+    const task = findTask(tasks, args.id);
+    const goal = args.horaMeta === undefined ? task.goal : args.horaMeta === null ? null : parseLocal(args.horaMeta, "23:59");
+    if (goal !== null && task.plannedStart != null && task.plannedStart >= goal) throw new PulsoError("La hora meta debe ser posterior al inicio previsto.");
+    const marks = new Set((args.pasosHechos ?? []).map((value) => value.trim().toLocaleLowerCase("es")));
+    const subtasks = [
+      ...(task.subtasks ?? []).map((step) => marks.has(step.id.toLocaleLowerCase("es")) || marks.has(step.title.trim().toLocaleLowerCase("es")) ? { ...step, done: true } : step),
+      ...(args.pasosNuevos ?? []).map(newSubtask),
+    ];
+    if (subtasks.length > 50) throw new PulsoError("Una tarea admite como máximo 50 pasos.");
+    const edited: Task = {
+      ...task,
+      ...(args.titulo !== undefined && { title: args.titulo }),
+      ...(args.descripcion !== undefined && { description: args.descripcion }),
+      ...(args.cliente !== undefined && { client: args.cliente || null }),
+      ...(args.categoria !== undefined && { category: args.categoria }),
+      ...(args.minutosPrevistos !== undefined && { effort: args.minutosPrevistos }),
+      ...(args.recurrente !== undefined && { recurring: args.recurrente }),
+      goal, subtasks,
+    };
+    let next = tasks.map((item) => item.id === task.id ? edited : item);
+    if (args.estado) {
+      const status = ({ pendiente: "pending", en_curso: "running", en_pausa: "paused", terminada: "done" } as const)[args.estado];
+      next = setTaskStatus(next, task.id, status, now);
+    }
+    const saved = await save(env, tasks, next, now);
+    return { tarea: taskDetail(findTask(saved, task.id), saved, now) };
+  }));
+
+  return server;
+}
+
+export async function main(env: Env = process.env) {
+  const server = createServer(env);
+  await server.connect(new StdioServerTransport());
+  // stdout carries the protocol; anything else goes to stderr.
+  console.error("Pulso MCP listo (usuario " + (env.PULSO_LOCAL_USER_ID || "local") + ").");
+}
