@@ -64,19 +64,31 @@ export type TaskFields = Pick<Task, "title" | "client" | "category" | "descripti
 export type CloudChange = { id: string; task: Task | null; changedAt: number; token: string };
 /** Weights per client (keyed by the lower-case name). A client without a weight shares equally; 0 leaves it out of the balance. */
 export type ClientTargets = Record<string, number>;
+/** What the user tells the analysis engine about their goals and priorities. It has its own date, like each client. */
+export type AnalysisContext = { text: string; changedAt: number };
+export const CONTEXT_LIMIT = 2000;
 /** clients: the saved clients and their colors; see clients.ts. */
-export type WorkspaceSettings = { clientTargets: ClientTargets; clients?: ClientRegistry; changedAt: number };
+export type WorkspaceSettings = { clientTargets: ClientTargets; clients?: ClientRegistry; context?: AnalysisContext; changedAt: number };
+
+export function contextFrom(value: unknown): AnalysisContext | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { text, changedAt } = value as Partial<AnalysisContext>;
+  if (typeof text !== "string" || typeof changedAt !== "number" || !Number.isFinite(changedAt)) return undefined;
+  return { text: text.slice(0, CONTEXT_LIMIT), changedAt };
+}
 /** settingsPending: the settings changed here and the cloud has not confirmed them yet. */
 export type CloudState = { initialized: boolean; pending: CloudChange[]; revision?: number; settingsPending?: boolean };
 export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState; settings?: WorkspaceSettings };
 
 export function settingsFrom(value: unknown): WorkspaceSettings | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { clientTargets, changedAt, clients } = value as Partial<WorkspaceSettings>;
+  const { clientTargets, changedAt, clients, context } = value as Partial<WorkspaceSettings>;
   if (typeof changedAt !== "number" || !clientTargets || typeof clientTargets !== "object" || Array.isArray(clientTargets)) return undefined;
+  const analysisContext = contextFrom(context);
   return {
     changedAt,
     clients: registryFrom(clients),
+    ...(analysisContext ? { context: analysisContext } : {}),
     clientTargets: Object.fromEntries(Object.entries(clientTargets)
       .filter(([, weight]) => typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100)),
   };

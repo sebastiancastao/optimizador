@@ -9,6 +9,7 @@ import "./insights.css";
 import "./clients.css";
 import "./ai.css";
 import "./patterns.css";
+import "./agent-parallel.css";
 
 export const metadata: Metadata = {
   title: "Pulso · Productividad personal",

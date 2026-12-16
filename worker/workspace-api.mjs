@@ -117,7 +117,15 @@ function settingsFrom(input) {
   const entries = Object.entries(targets).filter(([key, weight]) =>
     clientKeyPattern.test(key) && key === key.toLocaleLowerCase("es") &&
     typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100);
-  return { clientTargets: Object.fromEntries(entries.slice(0, 200)), clients: clientsFrom(input.clients), changedAt: input.changedAt };
+  const context = contextFrom(input.context);
+  return { clientTargets: Object.fromEntries(entries.slice(0, 200)), clients: clientsFrom(input.clients), ...(context ? { context } : {}), changedAt: input.changedAt };
+}
+
+// The user's context for the analyses: free text, kept whole with its own date.
+const contextLimit = 2000;
+function contextFrom(input) {
+  if (!input || typeof input !== "object" || typeof input.text !== "string" || !timestamp(input.changedAt)) return null;
+  return { text: input.text.slice(0, contextLimit), changedAt: input.changedAt };
 }
 
 // The newest proportions win as a whole; clients merge one by one, newest entry first,
@@ -129,9 +137,11 @@ function mergeSettings(current, incoming) {
   for (const [key, record] of Object.entries(incoming.clients)) {
     if (!clients[key] || record.updatedAt >= clients[key].updatedAt) clients[key] = record;
   }
+  const context = !current.context || (incoming.context && incoming.context.changedAt >= current.context.changedAt) ? incoming.context : current.context;
   return {
     clientTargets: newer ? incoming.clientTargets : current.clientTargets,
     clients: Object.fromEntries(limitClients(Object.entries(clients))),
+    ...(context ? { context } : {}),
     changedAt: Math.max(current.changedAt, incoming.changedAt),
   };
 }

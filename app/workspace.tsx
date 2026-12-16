@@ -7,6 +7,9 @@ import {
 } from "lucide-react";
 import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import ActionRecommendations from "./action-recommendations";
+import { parallelPlan } from "./agent-parallel";
+import AgentParallelCard from "./agent-parallel-card";
+import { AnalysisContextText } from "./ai-panel";
 import Analysis from "./analysis";
 import { ClientDot, ClientsContext, clientStyle, ClientTag, TaskSubtitle } from "./client-ui";
 import {
@@ -252,6 +255,17 @@ export default function Workspace() {
     requestSync.current();
   }
 
+  function saveContext(text: string) {
+    updateSettings((settings) => ({ ...settings, context: { text, changedAt: Date.now() } }));
+    setToast(text ? "Contexto guardado. Lo usarán los próximos análisis." : "Contexto borrado.");
+  }
+
+  /** The systemic move while an agent works: a task to improve its instruction. */
+  function improveAgent(agent: Task) {
+    const option = qualityOptions(agent, Date.now()).find(({ kind }) => kind === "prompt");
+    if (option) createQualityTask(agent, option);
+  }
+
   function saveClientTargets(clientTargets: ClientTargets) {
     updateSettings((settings) => ({ ...settings, clientTargets, changedAt: Date.now() }));
     setToast("Proporción guardada.");
@@ -413,6 +427,12 @@ export default function Workspace() {
   const patternClock = Math.floor(now / (5 * minute));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const findings = useMemo(() => systemFindings(tasks, now), [tasks, patternClock]);
+  const analysisContext = data.settings?.context?.text ?? "";
+  const plan = parallelPlan(tasks, now, { findings, context: analysisContext });
+  const agentCard = plan && (
+    <AgentParallelCard plan={plan} now={now} start={(id) => track(id, "start")} open={(id) => setOverlay({ kind: "task", id })}
+      improveAgent={improveAgent} add={() => setOverlay({ kind: "task" })} />
+  );
   const currentView = navigation.find(({ id }) => id === view)!;
   const today = dayKey(now);
   const date = selectedDay || today;
@@ -458,6 +478,7 @@ export default function Workspace() {
 
   return (
     <ClientsContext.Provider value={registry}>
+    <AnalysisContextText.Provider value={analysisContext}>
     <div className="workspace">
       <aside className="sidebar">
         <a href="#resumen" className="brand" aria-label="Pulso, ir al resumen">
@@ -511,6 +532,7 @@ export default function Workspace() {
               <div className="dashboard-grid">
                 <div className="dashboard-main">
                   {date === today && <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />}
+                  {date === today && agentCard}
                   {recommendations}
                   {date === today && <SystemInsights findings={findings} open={openTask} compact />}
                   <DayOverview tasks={tasks} dayTasks={dayTasks} date={date} now={now} edit={openTask} />
@@ -525,6 +547,7 @@ export default function Workspace() {
             <div className="tasks-workspace">
               <DayNav date={date} now={now} tasks={tasks} setDate={chooseDay} scope={dayScope} setScope={setDayScope} />
               <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />
+              {agentCard}
               {recommendations}
               {dayScope === "day"
                 ? <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} />
@@ -539,7 +562,8 @@ export default function Workspace() {
           {view === "paralelo" && <ParallelTimeline tasks={tasks} now={now} edit={openTask} track={track} />}
           {view === "automatizacion" && <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} expanded />}
           {view === "analisis" && <Analysis tasks={tasks} now={now} edit={openTask} start={(id) => track(id, "start")}
-            clientTargets={data.settings?.clientTargets ?? {}} saveClientTargets={saveClientTargets} findings={findings} />}
+            clientTargets={data.settings?.clientTargets ?? {}} saveClientTargets={saveClientTargets} findings={findings}
+            context={analysisContext} saveContext={saveContext} />}
         </main>
       </div>
 
@@ -584,6 +608,7 @@ export default function Workspace() {
         </div>
       )}</div>
     </div>
+    </AnalysisContextText.Provider>
     </ClientsContext.Provider>
   );
 }

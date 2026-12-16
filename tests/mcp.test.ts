@@ -46,7 +46,27 @@ test("lists read-only and write tools", async (t) => {
   const { tools } = await client.listTools();
   const readOnly = tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
   assert.deepEqual(readOnly.sort(), ["pulso_analisis_sistemico", "pulso_buscar_tareas", "pulso_productividad", "pulso_resumen_dia", "pulso_ver_tarea"]);
-  assert.equal(tools.length, 9);
+  assert.equal(tools.length, 10);
+});
+
+test("saves the analysis context from Claude, keeps it across devices and suggests parallel work while an agent runs", async (t) => {
+  fakeSupabase(t);
+  const { call } = await connect();
+  assert.equal((await call("pulso_contexto")).data.contexto, null);
+  const saved = await call("pulso_contexto", { texto: "  La prioridad este mes es Vozy.  " });
+  assert.equal(saved.error, false, saved.text);
+  assert.equal(saved.data.contexto, "La prioridad este mes es Vozy.");
+  assert.equal((await call("pulso_analisis_sistemico")).data.contextoDelUsuario, "La prioridad este mes es Vozy.");
+
+  await call("pulso_crear_tarea", { titulo: "Informe semanal", categoria: "admin", porAgenteDeIA: true, iniciar: true });
+  await call("pulso_crear_tarea", { titulo: "Optimizar landing", categoria: "focus", cliente: "Vozy" });
+  await call("pulso_crear_tarea", { titulo: "Documentar el proceso de reportes", categoria: "planning" });
+  const day = (await call("pulso_resumen_dia")).data;
+  assert.equal(day.mientrasElAgente.agente.titulo, "Informe semanal");
+  assert.equal(day.mientrasElAgente.hazlaEnParalelo.titulo, "Optimizar landing");
+  assert.ok(day.mientrasElAgente.hazlaEnParalelo.motivos.includes("Prioridad en tu contexto"));
+  assert.equal(day.mientrasElAgente.aplicaPensamientoSistemico.titulo, "Documentar el proceso de reportes");
+  assert.equal((await call("pulso_contexto")).data.contexto, "La prioridad este mes es Vozy.");
 });
 
 test("creates, times and finishes a task, and records a past habit, through the sync API", async (t) => {
@@ -106,7 +126,7 @@ test("the remote endpoint hides itself without the right token and speaks MCP ov
   await client.connect(new StreamableHTTPClientTransport(new URL("https://pulso.example/api/mcp/" + token), {
     fetch: (input, init) => POST(new Request(input, init), route(token)),
   }));
-  assert.equal((await client.listTools()).tools.length, 9);
+  assert.equal((await client.listTools()).tools.length, 10);
   const result = await client.callTool({ name: "pulso_crear_tarea", arguments: { titulo: "Desde Claude", categoria: "planning" } }) as { isError?: boolean };
   assert.equal(result.isError, undefined);
   assert.equal(db.tasks()[0].title, "Desde Claude");
@@ -156,4 +176,20 @@ test("the hosted sync needs the private code once per device and shares the work
   const { call } = await connect();
   assert.equal((await call("pulso_buscar_tareas", { estado: "todas" })).data.tareas[0].titulo, "Desde el navegador");
   assert.equal(db.tasks().length, 1);
+});
+
+test("the newest analysis context wins across devices, and settings without one keep it", async (t) => {
+  fakeSupabase(t);
+  const { call } = await connect();
+  await call("pulso_contexto", { texto: "Nuevo" });
+  const { workspaceApi } = await import("../worker/workspace-api.mjs");
+  const env = { SUPABASE_URL: "https://test.supabase.co", SUPABASE_SECRET_KEY: "sb_secret_test" };
+  const patch = (settings: object) => workspaceApi(new Request("http://localhost/api/workspace", {
+    method: "PATCH", headers: { "oai-authenticated-user-id": "test", "content-type": "application/json" },
+    body: JSON.stringify({ changes: [], settings }),
+  }), env);
+  // An older device sends an older context and then settings with none: the newer context stays.
+  await patch({ clientTargets: {}, changedAt: Date.now(), context: { text: "Viejo", changedAt: 1 } });
+  await patch({ clientTargets: { vozy: 50 }, changedAt: Date.now() + 1 });
+  assert.equal((await call("pulso_contexto")).data.contexto, "Nuevo");
 });

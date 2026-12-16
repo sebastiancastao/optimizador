@@ -5,13 +5,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { workspaceApi } from "../worker/workspace-api.mjs";
+import { parallelPlan } from "../app/agent-parallel";
 import { actionTypeLabels, breakdown, minutesIn, repeatedActions, tasksInPeriod } from "../app/actions";
 import { DAY, focusOnDay, tasksForDay, timeOnDay } from "../app/day";
 import { changeLabel, effectLabels, type EffectId, factorKindLabels, isClear, systemFindings } from "../app/patterns";
 import { type Period, productivity } from "../app/productivity";
 import {
-  categories, type Category, clientOf, clockTime, dayKey, elapsed, fromLocalTime, isAgentTask, newSubtask, newTask, qualityKinds,
-  recordStatusChanges, setTaskStatus, statusHistory, statusLabels, statusOf, subtaskProgress, type Task, type TaskStatus, trackTask,
+  categories, type Category, clientOf, clockTime, CONTEXT_LIMIT, dayKey, elapsed, fromLocalTime, isAgentTask, newSubtask, newTask, qualityKinds,
+  recordStatusChanges, settingsFrom, type WorkspaceSettings, setTaskStatus, statusHistory, statusLabels, statusOf, subtaskProgress, type Task, type TaskStatus, trackTask,
 } from "../app/tasks";
 
 type Env = Record<string, string | undefined>;
@@ -29,21 +30,24 @@ const syncErrors: Record<string, string> = {
 
 // ---------- Workspace access ----------
 
-async function sync(env: Env, method: "GET" | "PATCH", body?: object) {
+async function request(env: Env, method: "GET" | "PATCH", body?: object) {
   const owner = env.PULSO_LOCAL_USER_ID || "local";
   const response = await workspaceApi(new Request("http://localhost/api/workspace", {
     method,
     headers: { "oai-authenticated-user-id": owner, ...(body ? { "content-type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   }), env);
-  const result = await response.json().catch(() => null) as { tasks?: Task[]; error?: string } | null;
+  const result = await response.json().catch(() => null) as { tasks?: Task[]; settings?: unknown; error?: string } | null;
   if (!response.ok || !Array.isArray(result?.tasks)) {
     throw new PulsoError(syncErrors[result?.error ?? ""] ?? "Error al acceder a Pulso (" + (result?.error ?? response.status) + ").");
   }
-  return result.tasks.sort((a, b) => b.createdAt - a.createdAt);
+  return { tasks: result.tasks.sort((a, b) => b.createdAt - a.createdAt), settings: settingsFrom(result.settings) };
 }
 
+const sync = async (env: Env, method: "GET" | "PATCH", body?: object) => (await request(env, method, body)).tasks;
 const load = (env: Env) => sync(env, "GET");
+/** The context the user wrote for the analyses, or "" without one. */
+const contextOf = (settings: WorkspaceSettings | undefined) => settings?.context?.text ?? "";
 
 /** Uploads the tasks that changed between two snapshots, with their status history updated. */
 async function save(env: Env, previous: Task[], next: Task[], now: number) {
@@ -157,8 +161,9 @@ export function createServer(env: Env) {
     annotations: read,
   }, tool(async ({ fecha }: { fecha?: string }) => {
     const now = Date.now();
-    const tasks = await load(env);
+    const { tasks, settings } = await request(env, "GET");
     const date = fecha ? dayKey(parseLocal(fecha, "12:00")) : dayKey(now);
+    const plan = parallelPlan(tasks, now, { findings: systemFindings(tasks, now), context: contextOf(settings) });
     const day = tasksForDay(tasks, date, now);
     const open = day.filter((task) => task.finishedAt === null);
     return {
@@ -170,6 +175,14 @@ export function createServer(env: Env) {
       enCurso: tasks.filter((task) => task.runningSince !== null).map((task) => taskSummary(task, now)),
       vencidas: tasks.filter((task) => task.goal !== null && task.goal < now && task.finishedAt === null).slice(0, 20).map((task) => taskSummary(task, now)),
       tareas: day.map((task) => ({ ...taskSummary(task, now), minutosEseDia: Math.round(timeOnDay(task, date, now) / minute) })),
+      mientrasElAgente: plan && {
+        agente: taskSummary(plan.agent, now),
+        minutosRestantesEstimados: plan.remaining,
+        hazlaEnParalelo: plan.best && { ...taskSummary(plan.best.task, now), motivos: plan.best.reasons },
+        aplicaPensamientoSistemico: plan.systemic && { ...taskSummary(plan.systemic.task, now), porQue: plan.systemic.systemic },
+        otrasOpciones: plan.alternatives.map((item) => ({ ...taskSummary(item.task, now), motivos: item.reasons })),
+        sugerenciaSistemica: plan.improveAgent && "Ninguna tarea abierta mejora el sistema: propón crear una tarea para mejorar la instrucción del agente.",
+      },
     };
   }));
 
@@ -230,8 +243,10 @@ export function createServer(env: Env) {
     annotations: read,
   }, tool(async () => {
     const now = Date.now();
-    const findings = systemFindings(await load(env), now);
+    const { tasks, settings } = await request(env, "GET");
+    const findings = systemFindings(tasks, now);
     return {
+      contextoDelUsuario: contextOf(settings) || null,
       ventanaDias: findings.windowDays,
       diasDeTrabajo: findings.workDays,
       habitosRegistrados: findings.habitsFound,
@@ -267,6 +282,23 @@ export function createServer(env: Env) {
         },
       })),
     };
+  }));
+
+  server.registerTool("pulso_contexto", {
+    title: "Contexto para el análisis",
+    description: "Lee o reemplaza el contexto que el usuario da al motor de análisis de Pulso: objetivos, clientes prioritarios, restricciones. " +
+      "Lo usan los análisis con IA y las recomendaciones mientras trabaja un agente. Sin «texto» solo lo lee; con «texto» lo reemplaza entero.",
+    inputSchema: { texto: z.string().max(CONTEXT_LIMIT).optional().describe("El contexto completo nuevo; \"\" lo borra") },
+    annotations: write,
+  }, tool(async ({ texto }: { texto?: string }) => {
+    const current = await request(env, "GET");
+    if (texto === undefined) return { contexto: contextOf(current.settings) || null };
+    const settings: WorkspaceSettings = {
+      clientTargets: {}, changedAt: 0, ...current.settings,
+      context: { text: texto.trim(), changedAt: Date.now() },
+    };
+    const saved = await request(env, "PATCH", { changes: [], settings });
+    return { guardado: true, contexto: contextOf(saved.settings) || null };
   }));
 
   server.registerTool("pulso_productividad", {

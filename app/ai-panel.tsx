@@ -1,12 +1,15 @@
 "use client";
 
 import { AlertTriangle, ArrowRight, CheckCircle2, Info, Loader2, RefreshCw, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { type AIEntry, type AIKind, cachedInsight, requestInsight, signatureOf } from "./ai";
 import SystemMap from "./system-map";
 import { durationLabel, goalLabel, type Task } from "./tasks";
 
 const toneIcons = { positive: CheckCircle2, warning: AlertTriangle, neutral: Info };
+
+/** The context the user wrote for the analyses. Every AI request carries it. */
+export const AnalysisContextText = createContext("");
 
 /**
  * A card that asks ChatGPT about some data and shows the answer.
@@ -27,7 +30,9 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   const [error, setError] = useState("");
   const [needsCode, setNeedsCode] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const hashed = signatureOf(signature);
+  const context = useContext(AnalysisContextText).trim();
+  // A new context makes the last answer out of date, like new data does.
+  const hashed = signatureOf(signature + (context ? "\u0000" + context : ""));
 
   useEffect(() => {
     setEntry(cachedInsight(cacheKey));
@@ -43,7 +48,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
     request.current = controller;
     setLoading(true);
     setError("");
-    const reply = await requestInsight(kind, cacheKey, build(), hashed, controller.signal, code);
+    const reply = await requestInsight(kind, cacheKey, { ...build(), ...(context ? { contextoDelUsuario: context } : {}) }, hashed, controller.signal, code);
     if (controller.signal.aborted) return;
     setLoading(false);
     setNeedsCode("error" in reply && Boolean(reply.needsCode));

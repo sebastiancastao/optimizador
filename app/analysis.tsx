@@ -5,6 +5,7 @@ import { Fragment, useState } from "react";
 import { ActionBreakdown, RepeatedActions } from "./action-analysis";
 import { actionsPayload, breakdown, repeatedActions, tasksInPeriod } from "./actions";
 import AIPanel from "./ai-panel";
+import AnalysisContextCard from "./analysis-context";
 import { TaskSubtitle } from "./client-ui";
 import { ClientBalanceCard, HourChart, ProductivityMetrics, WeekdayChart } from "./insights";
 import type { Findings } from "./patterns";
@@ -78,9 +79,11 @@ const average = (values: number[]) => values.length ? Math.round(values.reduce((
 const niceSteps = [5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 10080, 20160, 43200];
 const niceScale = (value: number) => niceSteps.find((step) => step >= value) ?? Math.ceil(value / 43200) * 43200;
 
-export default function Analysis({ tasks, now, edit, start, clientTargets, saveClientTargets, findings }: {
+export default function Analysis({ tasks, now, edit, start, clientTargets, saveClientTargets, findings, context, saveContext }: {
   tasks: Task[]; now: number; edit: (id: string) => void; start: (id: string) => void;
   clientTargets: ClientTargets; saveClientTargets: (targets: ClientTargets) => void;
+  /** The user's context for the analyses. */
+  context: string; saveContext: (text: string) => void;
   /** Habits, routines and day patterns, computed by the workspace. */
   findings: Findings;
 }) {
@@ -112,6 +115,8 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
 
   return (
     <div className="analysis">
+      <AnalysisContextCard key={context} text={context} save={saveContext} />
+
       <h2 className="analysis-section-title">Pensamiento sistémico</h2>
       <SystemInsights findings={findings} open={edit} />
 
