@@ -46,7 +46,8 @@ test("lists read-only and write tools", async (t) => {
   const { tools } = await client.listTools();
   const readOnly = tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
   assert.deepEqual(readOnly.sort(), ["pulso_analisis_sistemico", "pulso_buscar_tareas", "pulso_productividad", "pulso_resumen_dia", "pulso_ver_tarea"]);
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 11);
+  assert.equal(tools.find((tool) => tool.name === "pulso_eliminar_tarea")?.annotations?.destructiveHint, true);
 });
 
 test("saves the analysis context from Claude, keeps it across devices and suggests parallel work while an agent runs", async (t) => {
@@ -107,6 +108,21 @@ test("explains bad input and unknown ids instead of failing", async (t) => {
   assert.match((await call("pulso_ver_tarea", { id: "nope" })).text, /No existe una tarea/);
   assert.match((await call("pulso_crear_tarea", { titulo: "X", categoria: "focus", horaMeta: "mañana" })).text, /Fecha no válida/);
   assert.match((await call("pulso_registrar_actividad", { titulo: "X", categoria: "personal", inicio: "2026-01-01 10:00" })).text, /fin o los minutos/);
+  assert.match((await call("pulso_eliminar_tarea", { id: "nope" })).text, /No existe una tarea/);
+});
+
+test("deletes a task for every device and keeps the others", async (t) => {
+  const db = fakeSupabase(t);
+  const { call } = await connect();
+  const keep = (await call("pulso_crear_tarea", { titulo: "Se queda", categoria: "admin" })).data.creada.id;
+  const drop = (await call("pulso_crear_tarea", { titulo: "Sobra", categoria: "focus", iniciar: true })).data.creada.id;
+
+  const deleted = await call("pulso_eliminar_tarea", { id: drop });
+  assert.equal(deleted.error, false, deleted.text);
+  assert.equal(deleted.data.eliminada.titulo, "Sobra");
+  assert.deepEqual(db.tasks().map((task) => task?.id).filter(Boolean), [keep]);
+  assert.deepEqual((await call("pulso_buscar_tareas", { estado: "todas" })).data.tareas.map((task: { id: string }) => task.id), [keep]);
+  assert.match((await call("pulso_ver_tarea", { id: drop })).text, /No existe una tarea/);
 });
 
 test("the remote endpoint hides itself without the right token and speaks MCP over HTTP with it", async (t) => {
@@ -126,7 +142,7 @@ test("the remote endpoint hides itself without the right token and speaks MCP ov
   await client.connect(new StreamableHTTPClientTransport(new URL("https://pulso.example/api/mcp/" + token), {
     fetch: (input, init) => POST(new Request(input, init), route(token)),
   }));
-  assert.equal((await client.listTools()).tools.length, 10);
+  assert.equal((await client.listTools()).tools.length, 11);
   const result = await client.callTool({ name: "pulso_crear_tarea", arguments: { titulo: "Desde Claude", categoria: "planning" } }) as { isError?: boolean };
   assert.equal(result.isError, undefined);
   assert.equal(db.tasks()[0].title, "Desde Claude");

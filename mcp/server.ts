@@ -149,6 +149,7 @@ export function createServer(env: Env) {
       "Todas las horas son de Bogotá (UTC−5). Los hábitos (ejercicio, descanso, lectura…) se registran como tareas de categoría «personal».",
       "pulso_analisis_sistemico compara los días con y sin cada hábito, rutina o patrón: son correlaciones del historial del usuario, no causas.",
       "Usa los ids que devuelven las herramientas; no los inventes. Antes de cambiar o terminar una tarea, confirma con el usuario si hay ambigüedad.",
+      "Eliminar una tarea no se puede deshacer: confirma siempre con el usuario cuál es antes de usar pulso_eliminar_tarea.",
     ].join("\n"),
   });
   const read = { readOnlyHint: true, openWorldHint: false };
@@ -480,6 +481,22 @@ export function createServer(env: Env) {
     }
     const saved = await save(env, tasks, next, now);
     return { tarea: taskDetail(findTask(saved, task.id), saved, now) };
+  }));
+
+  server.registerTool("pulso_eliminar_tarea", {
+    title: "Eliminar tarea",
+    description: "Elimina una tarea de Pulso en todos los dispositivos, con su tiempo registrado. No se puede deshacer: " +
+      "confirma con el usuario qué tarea es antes de llamarla.",
+    inputSchema: { id: z.string() },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  }, tool(async ({ id }: { id: string }) => {
+    const now = Date.now();
+    const tasks = await load(env);
+    const task = findTask(tasks, id);
+    // task: null is the same tombstone the app uploads when you delete a task, so the removal reaches every device.
+    const saved = await sync(env, "PATCH", { changes: [{ id: task.id, task: null, changedAt: Date.now() }] });
+    if (saved.some((item) => item.id === task.id)) throw new PulsoError("Pulso no pudo eliminar «" + task.title + "». Inténtalo de nuevo.");
+    return { eliminada: taskSummary(task, now) };
   }));
 
   return server;
