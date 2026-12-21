@@ -49,3 +49,30 @@
   .system-insights-heading .button { margin-left: 0; }
   .factor-effects thead th:not(:first-child) { font-size: .625rem; }
 }
+
+/* Systemic tasks for a day (Resumen) */
+.day-plan { min-width: 0; padding: 16px 19px; }
+.day-plan .ai-subtitle { display: flex; align-items: center; gap: 6px; }
+.plan-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.plan-list li { display: grid; grid-template-columns: 46px minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 10px 12px; border-radius: 10px; background: #f5f6fa; }
+.plan-time { padding-top: 1px; color: var(--brand-dark); font-size: .8125rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.plan-body { display: grid; gap: 3px; min-width: 0; color: #3f465c; font-size: .8125rem; line-height: 1.45; }
+.plan-body strong { color: #2a2f42; font-size: .875rem; overflow-wrap: anywhere; }
+.plan-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--muted); font-size: .75rem; }
+.plan-meta > span { display: inline-flex; align-items: center; gap: 4px; }
+.plan-check { color: var(--muted); font-size: .75rem; }
+.plan-add { min-height: 32px; padding: 0 10px; font-size: .8125rem; white-space: nowrap; }
+.day-plan .ai-panel { margin-top: 14px; padding: 14px 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; box-shadow: none; background: transparent; }
+.ai-plan-list li { background: #f7f5ff; }
+@media (max-width: 640px) {
+  .plan-list li { grid-template-columns: 40px minmax(0, 1fr); }
+  .plan-add { grid-column: 2; justify-self: start; }
+}
+.order-list li.fixed { background: #eef0f5; }
+.order-number { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-right: 5px; border-radius: 50%; background: var(--brand); color: white; font-size: .6875rem; vertical-align: 1px; }
+.order-list .plan-time { white-space: nowrap; }
+.order-list li { grid-template-columns: 74px minmax(0, 1fr) auto; }
+.order-warning { display: inline-flex; align-items: flex-start; gap: 5px; color: #b4461d; font-size: .75rem; }
+.order-warning svg { flex: none; margin-top: 2px; }
+.order-later, .order-note { margin-top: 8px; color: var(--muted); font-size: .75rem; }
+@media (max-width: 640px) { .order-list li { grid-template-columns: 64px minmax(0, 1fr); } }

@@ -1,8 +1,13 @@
-export type AIKind = "day" | "actions" | "system";
+export type AIKind = "day" | "actions" | "system" | "plan";
 export type AITone = "positive" | "warning" | "neutral";
 export type SystemModel = {
   relations: { fromId: string; toId: string; kind: "unblocks" | "improves" | "competes"; reason: string }[];
   loops: { kind: "reinforcing" | "balancing"; steps: string[]; evidence: string; taskIds: string[]; indicator: string }[];
+};
+/** A new systemic task proposed for a day. start is "HH:MM" (Bogotá) or null. */
+export type PlanTask = {
+  title: string; client: string | null; category: "focus" | "admin" | "meetings" | "planning" | "personal";
+  start: string | null; minutes: number | null; why: string; check: string;
 };
 export type AIInsight = {
   headline: string;
@@ -10,6 +15,7 @@ export type AIInsight = {
   insights: { title: string; detail: string; tone: AITone }[];
   actions: { title: string; detail: string; taskId: string | null; minutes: number | null }[];
   system?: SystemModel;
+  tasks?: PlanTask[];
 };
 /** signature: what the data looked like when the analysis was made, to tell when it is out of date. */
 export type AIEntry = { result: AIInsight; at: number; signature: string; model?: string };
@@ -18,6 +24,8 @@ const CACHE_KEY = "pulso.ai.v1";
 const CACHE_LIMIT = 16;
 // Reuse a successful code across panels until this tab reloads. Never persist it.
 let tabCode = "";
+/** Whether the AI was already unlocked in this tab, so an automatic analysis can run without asking. */
+export const hasAccessCode = () => tabCode !== "";
 
 const errorMessages: Record<string, string> = {
   ai_unconfigured: "Falta configurar OPENAI_API_KEY en el servidor.",

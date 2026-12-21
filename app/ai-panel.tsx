@@ -1,8 +1,8 @@
 "use client";
 
-import { AlertTriangle, ArrowRight, CheckCircle2, Info, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { AlertTriangle, ArrowRight, Check, CheckCircle2, Clock3, Info, Loader2, Plus, RefreshCw, Sparkles } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { type AIEntry, type AIKind, cachedInsight, requestInsight, signatureOf } from "./ai";
+import { type AIEntry, type AIKind, cachedInsight, hasAccessCode, type PlanTask, requestInsight, signatureOf } from "./ai";
 import SystemMap from "./system-map";
 import { durationLabel, goalLabel, type Task } from "./tasks";
 
@@ -15,7 +15,7 @@ export const AnalysisContextText = createContext("");
  * A card that asks ChatGPT about some data and shows the answer.
  * build() is only called on request; signature should change when the answer would.
  */
-export default function AIPanel({ kind, cacheKey, title, description, build, signature, tasks, now, open, minutesLabel, compact = false, empty }: {
+export default function AIPanel({ kind, cacheKey, title, description, build, signature, tasks, now, open, minutesLabel, compact = false, empty, auto = false, addTask, isAdded }: {
   kind: AIKind; cacheKey: string; title: string; description: string;
   build: () => object; signature: string; tasks: Task[]; now: number; open: (id: string) => void;
   /** How to read the minutes of a recommended action, e.g. "Tiempo sugerido". */
@@ -23,6 +23,11 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   compact?: boolean;
   /** When set, there is nothing to analyze yet and this explains why. */
   empty?: string;
+  /** Run on its own when there is no up-to-date answer and the AI was already unlocked in this tab. */
+  auto?: boolean;
+  /** For proposed tasks (kind "plan"): adds one to the day, and tells whether it is already there. */
+  addTask?: (task: PlanTask) => void;
+  isAdded?: (task: PlanTask) => boolean;
 }) {
   const [savedEntry, setEntry] = useState<AIEntry | null>(null);
   const entry = empty ? null : savedEntry;
@@ -30,6 +35,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   const [error, setError] = useState("");
   const [needsCode, setNeedsCode] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const autoTried = useRef("");
   const context = useContext(AnalysisContextText).trim();
   // A new context makes the last answer out of date, like new data does.
   const hashed = signatureOf(signature + (context ? "\u0000" + context : ""));
@@ -58,6 +64,14 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
 
   const known = new Map(tasks.map((task) => [task.id, task]));
   const stale = entry !== null && entry.signature !== hashed;
+
+  // One automatic try per version of the data, and only once the user unlocked the AI in this tab.
+  useEffect(() => {
+    if (!auto || empty || loading || needsCode || (entry && !stale) || autoTried.current === cacheKey + hashed || !hasAccessCode()) return;
+    autoTried.current = cacheKey + hashed;
+    void generate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auto, empty, entry, stale, cacheKey, hashed]);
   const headingId = "ai-heading-" + kind;
   const map = kind === "system" && <SystemMap tasks={known} model={entry?.result.system} open={open} />;
 
@@ -92,7 +106,10 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
       {error && <p className="ai-error" role="alert"><AlertTriangle size={15} aria-hidden="true" />{error}</p>}
       {empty && <p className="ai-empty">{empty}</p>}
       {!empty && !entry && !error && !loading && !needsCode && (
-        <p className="ai-empty">{kind === "system" ? "El análisis incluye descripciones, clientes, pasos pendientes, tiempos y premios." : "ChatGPT revisará estos datos y te dará conclusiones y próximos pasos."} Los datos de tus tareas se envían a OpenAI solo cuando pulsas el botón.</p>
+        <p className="ai-empty">{kind === "system" ? "El análisis incluye descripciones, clientes, pasos pendientes, tiempos y premios."
+          : kind === "plan" ? "ChatGPT leerá tu contexto, tus patrones y tus rutinas para proponer tareas que todavía no haces."
+          : "ChatGPT revisará estos datos y te dará conclusiones y próximos pasos."}{" "}
+          {auto ? "Los datos de tus tareas se envían a OpenAI cuando pulsas el botón, o solos si ya desbloqueaste la IA en esta pestaña." : "Los datos de tus tareas se envían a OpenAI solo cuando pulsas el botón."}</p>
       )}
       {!entry && map}
       {loading && !entry && <div className="ai-skeleton" aria-hidden="true"><i /><i /><i /></div>}
@@ -111,6 +128,32 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
                   <li key={index} className={insight.tone}>
                     <Icon size={15} aria-hidden="true" />
                     <span><strong>{insight.title}</strong>{insight.detail && <> {insight.detail}</>}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {entry.result.tasks && entry.result.tasks.length > 0 && (
+            <ul className="plan-list ai-plan-list">
+              {entry.result.tasks.map((task) => {
+                const added = isAdded?.(task) ?? false;
+                return (
+                  <li key={task.title}>
+                    <span className="plan-time">{task.start ?? "—"}</span>
+                    <span className="plan-body">
+                      <strong>{task.title}</strong>
+                      <span className="plan-meta">
+                        {task.client && <span>{task.client}</span>}
+                        {task.minutes !== null && <span><Clock3 size={12} aria-hidden="true" />{durationLabel(task.minutes)}</span>}
+                      </span>
+                      {task.why && <span className="plan-why">{task.why}</span>}
+                      {task.check && <span className="plan-check">Para comprobarlo: {task.check}</span>}
+                    </span>
+                    {addTask && (
+                      <button className={"button " + (added ? "secondary" : "primary") + " plan-add"} disabled={added} onClick={() => addTask(task)}>
+                        {added ? <><Check size={14} aria-hidden="true" />Añadida</> : <><Plus size={14} aria-hidden="true" />Añadir</>}
+                      </button>
+                    )}
                   </li>
                 );
               })}

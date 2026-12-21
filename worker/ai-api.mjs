@@ -52,6 +52,21 @@ const aiKinds = {
     "Trata las conexiones y ciclos inferidos como hipótesis. Compartir cliente o categoría no basta. Si falta sustento devuelve listas vacías y explica qué dato ayudaría. No fuerces relaciones entre ámbitos independientes.",
     "En actions propone hasta 3 experimentos por orden de impacto. Indica la acción mínima, el efecto esperado y cómo comprobarlo. Usa taskId de la tarea que permita empezar y minutes sugeridos, o null si no aplica. En los textos usa nombres de tareas, nunca identificadores internos.",
   ].join("\n"),
+  plan: [
+    aiCommon,
+    "Recibes un día (fecha) y el historial del usuario: patrones medidos (hábitos, rutinas y patrones del día con sus efectos), acciones repetidas, actividad por cliente, las tareas ya planeadas ese día y las sugerencias que ya calculó el motor de Pulso.",
+    "Tu trabajo es pensar más allá de lo que el usuario ya hace. Propón de 3 a 5 tareas sistémicas NUEVAS para ese día: que no repitan sus tareas del día, sus acciones repetidas ni las sugerencias del motor.",
+    "Una tarea sistémica cambia la estructura que produce los resultados en vez de producir más de lo mismo: elimina la causa de un trabajo que se repite o se desvía, convierte trabajo manual en un sistema, plantilla o agente,",
+    "crea o cierra un ciclo de retroalimentación (medir, revisar, ajustar), reduce un cuello de botella o un riesgo (por ejemplo, entregas de agentes sin probar o un cliente desatendido),",
+    "o invierte en una capacidad que se acumula (activos, relaciones, aprendizaje, posicionamiento) alineada con los objetivos y clientes del contextoDelUsuario. Prioriza lo que el contexto dice que el usuario quiere lograr y que su historial muestra que está postergando.",
+    "Cada tarea debe poder hacerse ese día en 15 a 120 minutos y dejar un resultado concreto y verificable. Usa solo clientes que aparezcan en los datos o en el contexto; si no aplica, null.",
+    "En tasks: title (verbo en infinitivo + objeto concreto, máximo 90 caracteres), client, category (focus, admin, meetings, planning o personal),",
+    "start (HH:MM en un hueco libre del día, sin pisar tareas ni sugerencias con hora, y temprano para el trabajo importante si los patrones dicen que rinde más; null si da igual), minutes,",
+    "why (el mecanismo: qué ciclo, causa o cuello de botella cambia y qué dato del historial o del contexto lo respalda, en 1 o 2 frases)",
+    "y check (qué observar en Pulso en los próximos días para saber si funcionó).",
+    "headline: la principal palanca del día en una frase. summary: 2 frases sobre cómo encajan estas tareas con los objetivos del usuario.",
+    "insights: hasta 3 tensiones o riesgos sistémicos que ves en los datos (tone «warning», «positive» o «neutral»). actions: lista vacía.",
+  ].join("\n"),
 };
 
 const aiSchema = {
@@ -115,6 +130,23 @@ const aiSystemSchema = aiObject({
   }),
 });
 
+const aiCategories = ["focus", "admin", "meetings", "planning", "personal"];
+const aiPlanSchema = aiObject({
+  ...aiSchema.properties,
+  tasks: {
+    type: "array",
+    items: aiObject({
+      title: aiString,
+      client: { type: ["string", "null"] },
+      category: { type: "string", enum: aiCategories },
+      start: { type: ["string", "null"] },
+      minutes: { type: ["integer", "null"] },
+      why: aiString,
+      check: aiString,
+    }),
+  },
+});
+
 const aiText = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
 
 // A structured answer can still refer to a task the user never sent.
@@ -160,6 +192,21 @@ function aiResultFrom(value, body) {
     const taskId = typeof item.taskId === "string" && /^[A-Za-z0-9-]{1,64}$/.test(item.taskId) ? item.taskId : null;
     return [{ title, detail: aiText(item.detail, 600), taskId, minutes }];
   });
+  if (body.kind === "plan") {
+    if (!Array.isArray(value.tasks)) return null;
+    const seen = new Set();
+    const tasks = value.tasks.slice(0, 6).flatMap((item) => {
+      const title = aiText(item?.title, 100);
+      const key = title.toLocaleLowerCase("es");
+      if (!title || seen.has(key) || !aiCategories.includes(item.category)) return [];
+      seen.add(key);
+      const start = typeof item.start === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(item.start.trim()) ? item.start.trim() : null;
+      const minutes = Number.isInteger(item.minutes) && item.minutes >= 5 && item.minutes <= 240 ? item.minutes : null;
+      const client = aiText(item.client, 60) || null;
+      return [{ title, client, category: item.category, start, minutes, why: aiText(item.why, 600), check: aiText(item.check, 300) }];
+    });
+    return { headline, summary, insights, actions: [], tasks };
+  }
   if (body.kind !== "system") return { headline, summary, insights, actions };
   const tasks = new Map(body.data.tareas.map((task) => [task.id, task]));
   const system = aiSystemFrom(value.system, tasks);
@@ -251,7 +298,7 @@ export async function aiApi(request, env, { owner = request.headers.get("oai-aut
         model,
         instructions: aiKinds[body.kind],
         input: "Datos en JSON:\n" + JSON.stringify(body.data),
-        text: { format: { type: "json_schema", name: "pulso_insights", strict: true, schema: body.kind === "system" ? aiSystemSchema : aiSchema } },
+        text: { format: { type: "json_schema", name: "pulso_insights", strict: true, schema: body.kind === "system" ? aiSystemSchema : body.kind === "plan" ? aiPlanSchema : aiSchema } },
         max_output_tokens: 6000,
         store: false,
         ...reasoning,

@@ -8,6 +8,8 @@ import { workspaceApi } from "../worker/workspace-api.mjs";
 import { parallelPlan } from "../app/agent-parallel";
 import { actionTypeLabels, breakdown, minutesIn, repeatedActions, tasksInPeriod } from "../app/actions";
 import { DAY, focusOnDay, tasksForDay, timeOnDay } from "../app/day";
+import { dayOrder } from "../app/day-order";
+import { dayPlan } from "../app/day-plan";
 import { changeLabel, effectLabels, type EffectId, factorKindLabels, isClear, systemFindings } from "../app/patterns";
 import { type Period, productivity } from "../app/productivity";
 import {
@@ -148,6 +150,7 @@ export function createServer(env: Env) {
       "Pulso es la app de productividad personal del usuario: registra tareas, su tiempo con cronómetro, horas meta y clientes.",
       "Todas las horas son de Bogotá (UTC−5). Los hábitos (ejercicio, descanso, lectura…) se registran como tareas de categoría «personal».",
       "pulso_analisis_sistemico compara los días con y sin cada hábito, rutina o patrón: son correlaciones del historial del usuario, no causas.",
+      "Para sugerir tareas sistémicas para un día usa pulso_sugerir_dia y piensa más allá de lo que el usuario ya hace; crea tareas solo si el usuario lo pide.",
       "Usa los ids que devuelven las herramientas; no los inventes. Antes de cambiar o terminar una tarea, confirma con el usuario si hay ambigüedad.",
       "Eliminar una tarea no se puede deshacer: confirma siempre con el usuario cuál es antes de usar pulso_eliminar_tarea.",
     ].join("\n"),
@@ -282,6 +285,54 @@ export function createServer(env: Env) {
           trabajoSiEsMasTarde: Math.round(factor.timing.later) + " min (" + factor.timing.daysLater + " días)",
         },
       })),
+    };
+  }));
+
+  server.registerTool("pulso_sugerir_dia", {
+    title: "Tareas sistémicas para un día",
+    description: "Tareas sistémicas sugeridas para un día (hoy por defecto, o uno futuro), con hora, duración, por qué y cómo comprobarlo. " +
+      "«loQueYaFunciona»: hábitos, rutinas y patrones que el historial asocia con más productividad, puestos a su mejor hora. " +
+      "«masAllaDeTuRutina»: cambios al sistema que el usuario aún no hace (revisar entregas de agentes, plantillas para lo que se desvía, " +
+      "delegar a agentes, clientes desatendidos, revisión semanal). «ordenSugerido»: en qué orden hacer las tareas abiertas del día y por qué " +
+      "(agentes primero, lo urgente y profundo en las mejores horas, revisiones cuando termina el agente, tareas cortas agrupadas). " +
+      "Incluye el contexto del usuario para proponer además ideas nuevas.",
+    inputSchema: { fecha: z.string().optional().describe("AAAA-MM-DD; hoy si se omite") },
+    annotations: read,
+  }, tool(async ({ fecha }: { fecha?: string }) => {
+    const now = Date.now();
+    const { tasks, settings } = await request(env, "GET");
+    const date = fecha ? dayKey(parseLocal(fecha, "12:00")) : dayKey(now);
+    if (date < dayKey(now)) throw new PulsoError("Las sugerencias son para hoy o un día futuro.");
+    const context = contextOf(settings);
+    const findings = systemFindings(tasks, now);
+    const suggestions = dayPlan(tasks, date, now, { findings, context, targets: settings?.clientTargets ?? {} });
+    const order = dayOrder(tasks, date, now, { findings, context });
+    const show = (item: (typeof suggestions)[number]) => ({
+      titulo: item.title,
+      hora: item.start === null ? null : clockTime(item.start),
+      minutos: item.minutes,
+      cliente: item.draft?.client ?? null,
+      categoria: item.draft ? item.draft.category : null,
+      porQue: item.why,
+      comoComprobarlo: item.check,
+      tareaExistenteId: item.taskId,
+      pasos: item.draft?.steps ?? [],
+    });
+    return {
+      fecha: date,
+      contextoDelUsuario: context || null,
+      tareasYaPlaneadas: tasksForDay(tasks, date, now).filter((task) => task.finishedAt === null).map((task) => taskSummary(task, now)),
+      ordenSugerido: order.steps.map((step, index) => ({
+        paso: index + 1, hora: clockTime(step.start), minutos: step.minutes, titulo: step.title, cliente: step.client, tareaId: step.taskId,
+        motivos: step.reasons, ...(step.warning ? { aviso: step.warning } : {}),
+      })),
+      noCabenHoy: order.later.map(({ taskId, title, minutes }) => ({ tareaId: taskId, titulo: title, minutos: minutes })),
+      notasDelOrden: order.notes,
+      loQueYaFunciona: suggestions.filter((item) => item.group === "works").map(show),
+      masAllaDeTuRutina: suggestions.filter((item) => item.group === "beyond").map(show),
+      paraElAgente: "Además de estas, propone 2 a 4 tareas sistémicas nuevas que no estén en el historial ni en esta lista: que eliminen la causa de un trabajo " +
+        "repetido, conviertan trabajo manual en sistema o agente, cierren un ciclo de retroalimentación o inviertan en los objetivos del contexto. " +
+        "Para crear una, usa pulso_crear_tarea con su hora como inicioPrevisto; si tiene tareaExistenteId, no la dupliques.",
     };
   }));
 

@@ -92,6 +92,8 @@ export type Factor = {
   taskIds: string[];
   /** The open task to work on next, or the latest one. */
   taskId: string | null;
+  /** For the «start early» pattern: the start time it measures, in minutes after midnight. */
+  startBy?: number;
 };
 
 export type SystemAction = {
@@ -520,7 +522,7 @@ export function systemFindings(tasks: Task[], now: number): Findings {
     const factor = patternFactor(ctx, "pattern:early", "Empieza a trabajar antes de las " + time,
       "Días que empiezas a las " + time + " o antes", "Días que empiezas más tarde",
       (key) => firstStart.has(key) ? firstStart.get(key)! <= threshold : null);
-    if (factor) factors.push(factor);
+    if (factor) factors.push({ ...factor, startBy: threshold });
   }
   const touched = new Map<string, Set<string>>();
   for (const task of work) {

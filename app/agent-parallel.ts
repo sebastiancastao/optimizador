@@ -40,12 +40,12 @@ export type ParallelPlan = {
 export const SYSTEMIC_LEVERAGE = 3;
 
 /** Work on the system rather than in it: processes, templates, instructions, automation. */
-const systemWords = /\b(proceso\w*|plantilla\w*|automatiz\w*|sistema\w*|flujo\w*|checklist\w*|estandar\w*|document(?:ar|acion)\w*|instruccion\w*|prompts?|guias?|sop|templates?|workflows?|playbooks?|framework\w*|metodolog\w*|protocolo\w*)\b/;
+export const systemWords = /\b(proceso\w*|plantilla\w*|automatiz\w*|sistema\w*|flujo\w*|checklist\w*|estandar\w*|document(?:ar|acion)\w*|instruccion\w*|prompts?|guias?|sop|templates?|workflows?|playbooks?|framework\w*|metodolog\w*|protocolo\w*)\b/;
 
 const plain = (value: string) => value.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 /** Clients named in the user's context: the context says they matter now. */
-function priorityClients(context: string, tasks: Task[]) {
+export function priorityClients(context: string, tasks: Task[]) {
   const text = plain(context);
   const names = new Set<string>();
   if (!text.trim()) return names;

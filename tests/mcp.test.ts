@@ -45,8 +45,8 @@ test("lists read-only and write tools", async (t) => {
   const { client } = await connect();
   const { tools } = await client.listTools();
   const readOnly = tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
-  assert.deepEqual(readOnly.sort(), ["pulso_analisis_sistemico", "pulso_buscar_tareas", "pulso_productividad", "pulso_resumen_dia", "pulso_ver_tarea"]);
-  assert.equal(tools.length, 11);
+  assert.deepEqual(readOnly.sort(), ["pulso_analisis_sistemico", "pulso_buscar_tareas", "pulso_productividad", "pulso_resumen_dia", "pulso_sugerir_dia", "pulso_ver_tarea"]);
+  assert.equal(tools.length, 12);
   assert.equal(tools.find((tool) => tool.name === "pulso_eliminar_tarea")?.annotations?.destructiveHint, true);
 });
 
@@ -67,6 +67,17 @@ test("saves the analysis context from Claude, keeps it across devices and sugges
   assert.equal(day.mientrasElAgente.hazlaEnParalelo.titulo, "Optimizar landing");
   assert.ok(day.mientrasElAgente.hazlaEnParalelo.motivos.includes("Prioridad en tu contexto"));
   assert.equal(day.mientrasElAgente.aplicaPensamientoSistemico.titulo, "Documentar el proceso de reportes");
+  const plan = (await call("pulso_sugerir_dia")).data;
+  assert.equal(plan.contextoDelUsuario, "La prioridad este mes es Vozy.");
+  assert.ok(Array.isArray(plan.loQueYaFunciona) && Array.isArray(plan.masAllaDeTuRutina));
+  assert.ok(plan.tareasYaPlaneadas.some((task: { titulo: string }) => task.titulo === "Optimizar landing"));
+  assert.match(plan.paraElAgente, /tareas sistémicas nuevas/);
+  // Late in the day the open tasks no longer fit and are listed apart; either way the running agent is not a step.
+  const ordered = [...plan.ordenSugerido, ...plan.noCabenHoy] as { titulo: string }[];
+  assert.ok(ordered.some((step) => step.titulo === "Optimizar landing"));
+  assert.ok(!ordered.some((step) => step.titulo === "Informe semanal"));
+  const past = await call("pulso_sugerir_dia", { fecha: "2020-01-01" });
+  assert.equal(past.error, true);
   assert.equal((await call("pulso_contexto")).data.contexto, "La prioridad este mes es Vozy.");
 });
 
@@ -142,7 +153,7 @@ test("the remote endpoint hides itself without the right token and speaks MCP ov
   await client.connect(new StreamableHTTPClientTransport(new URL("https://pulso.example/api/mcp/" + token), {
     fetch: (input, init) => POST(new Request(input, init), route(token)),
   }));
-  assert.equal((await client.listTools()).tools.length, 11);
+  assert.equal((await client.listTools()).tools.length, 12);
   const result = await client.callTool({ name: "pulso_crear_tarea", arguments: { titulo: "Desde Claude", categoria: "planning" } }) as { isError?: boolean };
   assert.equal(result.isError, undefined);
   assert.equal(db.tasks()[0].title, "Desde Claude");

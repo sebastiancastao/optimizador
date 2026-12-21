@@ -20,6 +20,9 @@ import ClientsView, { ClientEditor } from "./clients-view";
 import { acceptUpload, changeSettings, type CloudStatus, connectDevice, queueChanges, syncWorkspace } from "./cloud";
 import { DAY, dayHeading, dayWord, focusOnDay, tasksForDay } from "./day";
 import { DayNav, DayOverview, type DayScope } from "./day-nav";
+import { dayOrder } from "./day-order";
+import { dayPlan } from "./day-plan";
+import DayPlanCard from "./day-plan-card";
 import HandwritingReader from "./handwriting-reader";
 import ParallelTimeline from "./parallel-timeline";
 import { systemFindings } from "./patterns";
@@ -319,6 +322,16 @@ export default function Workspace() {
     setToast("Tarea de " + qualityKinds[option.kind].toLocaleLowerCase("es") + " creada.", { label: "Abrir", run: () => setOverlay({ kind: "task", id: created.id }) });
   }
 
+  /** Adds a suggested systemic task to the day as it is; it can be opened and changed right after. */
+  function addSuggested(fields: TaskFields) {
+    const timestamp = Date.now();
+    const created = newTask(fields, timestamp);
+    registerClient(created.client);
+    commit((items) => [created, ...items], timestamp);
+    setNow(timestamp);
+    setToast("Tarea añadida al día.", { label: "Abrir", run: () => setOverlay({ kind: "task", id: created.id }) });
+  }
+
   /** One click from a finished agent task to its review: creates it, or opens the one that exists. */
   function quickReview(id: string) {
     const current = latestData().tasks;
@@ -438,6 +451,12 @@ export default function Workspace() {
   const date = selectedDay || today;
   const chooseDay = (day: string) => setSelectedDay(day === today ? "" : day);
   const dayTasks = tasksForDay(tasks, date, now);
+  const clientTargets = data.settings?.clientTargets;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const daySuggestions = useMemo(() => dayPlan(tasks, date, now, { findings, context: analysisContext, targets: clientTargets }),
+    [tasks, date, findings, analysisContext, clientTargets, patternClock]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const suggestedOrder = useMemo(() => dayOrder(tasks, date, now, { findings, context: analysisContext }), [tasks, date, findings, analysisContext, patternClock]);
   const dayStart = fromLocalTime(date);
   const dayListTitle = dayHeading("Tareas", date, now);
   const editTask = overlay?.kind === "task" ? tasks.find(({ id }) => id === overlay.id) : undefined;
@@ -534,6 +553,8 @@ export default function Workspace() {
                   {date === today && <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />}
                   {date === today && agentCard}
                   {recommendations}
+                  {date >= today && <DayPlanCard suggestions={daySuggestions} order={suggestedOrder} tasks={tasks} findings={findings} date={date} now={now}
+                    add={addSuggested} open={openTask} start={(id) => track(id, "start")} />}
                   {date === today && <SystemInsights findings={findings} open={openTask} compact />}
                   <DayOverview tasks={tasks} dayTasks={dayTasks} date={date} now={now} edit={openTask} />
                   <ParallelTimeline tasks={tasks} now={now} date={date} compact edit={openTask} track={track} />
