@@ -54,6 +54,16 @@ const rank: Record<OrderKind, number> = { continue: 0, launch: 1, planning: 2, d
 const plain = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 const isDayPlanning = (task: Task) => task.category === "planning" && /\b(plane\w*|planific\w*|organiz\w*|agenda\w*)\b.*\b(dia|jornada|hoy)\b|\bplan del dia\b/.test(plainText(task));
 
+/** Moves `id` to the place of `target`: above it when moving up, below it when moving down. Null when nothing changes. */
+export function moveInOrder(ids: string[], id: string, target: string): string[] | null {
+  const from = ids.indexOf(id);
+  const to = ids.indexOf(target);
+  if (from < 0 || to < 0 || from === to) return null;
+  const next = ids.filter((item) => item !== id);
+  next.splice(to, 0, id);
+  return next;
+}
+
 /**
  * The suggested order of a day's open tasks, with a start time and the reasons for each place.
  * Only today and later days get an order; a past day has nothing left to do.

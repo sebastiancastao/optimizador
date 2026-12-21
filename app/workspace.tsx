@@ -1,9 +1,9 @@
 "use client";
 
 import {
-  Activity, Bot, Building2, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
-  Clock3, Copy, FileText, Flag, LayoutGrid, ListChecks, Mail, MoreHorizontal,
-  Pause, Pencil, Play, Plus, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
+  Activity, Bot, Building2, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, ClipboardList,
+  Clock3, Copy, FileText, Flag, LayoutGrid, ListChecks, Lock, Mail, MoreHorizontal,
+  Pause, Pencil, Play, Plus, RotateCcw, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
 } from "lucide-react";
 import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import ActionRecommendations from "./action-recommendations";
@@ -20,7 +20,7 @@ import ClientsView, { ClientEditor } from "./clients-view";
 import { acceptUpload, changeSettings, type CloudStatus, connectDevice, queueChanges, syncWorkspace } from "./cloud";
 import { DAY, dayHeading, dayWord, focusOnDay, tasksForDay } from "./day";
 import { DayNav, DayOverview, type DayScope } from "./day-nav";
-import { dayOrder } from "./day-order";
+import { dayOrder, moveInOrder } from "./day-order";
 import { dayPlan } from "./day-plan";
 import DayPlanCard, { DayOrderCard } from "./day-plan-card";
 import HandwritingReader from "./handwriting-reader";
@@ -466,11 +466,17 @@ export default function Workspace() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const daySuggestions = useMemo(() => dayPlan(tasks, date, now, { findings, context: analysisContext, targets: clientTargets }),
     [tasks, date, findings, analysisContext, clientTargets, patternClock]);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   const manualOrder = data.settings?.dayOrders?.[date]?.ids;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const suggestedOrder = useMemo(() => dayOrder(tasks, date, now, { findings, context: analysisContext, manual: manualOrder }),
     [tasks, date, findings, analysisContext, manualOrder, patternClock]);
+  // The day's list follows the same order, and moving a task there changes it too.
+  const listOrder: ListOrder | undefined = date >= today ? {
+    sequence: [...suggestedOrder.steps.map((step) => step.taskId), ...suggestedOrder.later.map((item) => item.taskId)],
+    movable: [...suggestedOrder.steps.filter((step) => !step.fixed).map((step) => step.taskId), ...suggestedOrder.later.map((item) => item.taskId)],
+    custom: suggestedOrder.custom,
+    reorder: (ids) => saveDayOrder(date, ids),
+  } : undefined;
   const dayStart = fromLocalTime(date);
   const dayListTitle = dayHeading("Tareas", date, now);
   const editTask = overlay?.kind === "task" ? tasks.find(({ id }) => id === overlay.id) : undefined;
@@ -574,7 +580,7 @@ export default function Workspace() {
                   {date === today && <SystemInsights findings={findings} open={openTask} compact />}
                   <DayOverview tasks={tasks} dayTasks={dayTasks} date={date} now={now} edit={openTask} />
                   <ParallelTimeline tasks={tasks} now={now} date={date} compact edit={openTask} track={track} />
-                  <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} />
+                  <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} dayOrder={listOrder} />
                 </div>
                 <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} />
               </div>
@@ -587,7 +593,7 @@ export default function Workspace() {
               {agentCard}
               {recommendations}
               {dayScope === "day"
-                ? <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} />
+                ? <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} dayOrder={listOrder} />
                 : <TaskList tasks={tasks} {...taskListProps} />}
             </div>
           )}
@@ -771,8 +777,14 @@ function FocusCard({ task, nextTask, now, track, edit, add }: {
   );
 }
 
+/**
+ * The order of a day's open tasks, shared with the order card. sequence: every ordered task; movable: those the user can move
+ * (not the ones held at their own time); reorder saves a new order, or goes back to the suggested one with null.
+ */
+type ListOrder = { sequence: string[]; movable: string[]; custom: boolean; reorder: (ids: string[] | null) => void };
+
 function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, remove, changeStatus, updateSubtasks,
-  links, clients, clientFilter, setClientFilter, quickReview, openQuality, fixedClient = false, title, emptyText }: {
+  links, clients, clientFilter, setClientFilter, quickReview, openQuality, fixedClient = false, title, emptyText, dayOrder: ordering }: {
   tasks: Task[]; now: number; filter: Filter; setFilter: (filter: Filter) => void;
   edit: (id: string) => void; track: Track; add: () => void; remove: (id: string) => void;
   changeStatus: (id: string, status: TaskStatus) => void;
@@ -785,6 +797,8 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
   title?: string;
   /** Shown when the list has no tasks at all, instead of the first-task hint. */
   emptyText?: string;
+  /** For the list of one day: open tasks come in the day's order and can be moved. */
+  dayOrder?: ListOrder;
 }) {
   const registry = useContext(ClientsContext);
   const tasks = allTasks.filter((task) => matchesClient(task, clientFilter));
@@ -799,8 +813,22 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
   const order = { running: 0, paused: 1, pending: 2, done: 3 };
   // Open tasks come by their goal (or planned start), so the list reads as the agenda; finished ones newest first.
   const due = (task: Task) => task.goal ?? task.plannedStart ?? Infinity;
-  const visible = tasks.filter((task) => filter === "all" || (filter === "done" ? task.finishedAt !== null : task.finishedAt === null))
-    .sort((a, b) => order[statusOf(a)] - order[statusOf(b)] || (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || Math.sign(due(a) - due(b) || 0));
+  const filtered = tasks.filter((task) => filter === "all" || (filter === "done" ? task.finishedAt !== null : task.finishedAt === null));
+  // With the day's order, open tasks read in it (tasks outside it, such as agents already working, go first); finished ones go last.
+  const place = new Map(ordering?.sequence.map((id, index) => [id, index]));
+  const visible = ordering && place.size
+    ? filtered.sort((a, b) => Number(a.finishedAt !== null) - Number(b.finishedAt !== null) || (b.finishedAt ?? 0) - (a.finishedAt ?? 0) ||
+      (place.get(a.id) ?? -1) - (place.get(b.id) ?? -1) || order[statusOf(a)] - order[statusOf(b)])
+    : filtered.sort((a, b) => order[statusOf(a)] - order[statusOf(b)] || (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || Math.sign(due(a) - due(b) || 0));
+  // Moving goes past the neighbor that is shown, so a client filter moves a task among that client's tasks.
+  const shownMovable = ordering ? visible.filter((task) => ordering.movable.includes(task.id)).map((task) => task.id) : [];
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const moveNext = (id: string, target: string | undefined) => {
+    const ids = ordering && target ? moveInOrder(ordering.movable, id, target) : null;
+    if (ids) ordering!.reorder(ids);
+  };
+  const endDrag = () => { setDragging(null); setDropTarget(null); };
   const options = [
     { id: "all", label: "Todas" }, { id: "open", label: "Pendientes" }, { id: "done", label: "Terminadas" },
   ] as const;
@@ -810,6 +838,12 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
         <h2 id="task-heading">{fixedClient && filterName ? "Tareas · " + filterName : title ?? "Mis tareas"}</h2>
         <button className="icon-button task-add" onClick={add} title="Añadir tarea" aria-label="Añadir tarea"><Plus size={20} /></button>
       </div>
+      {ordering && filter !== "done" && shownMovable.length > 1 && (
+        <p className="task-order-hint">
+          {ordering.custom ? "En el orden que elegiste." : "En el orden sugerido por Pulso."} Arrastra una tarea o usa sus flechas para cambiarlo.
+          {ordering.custom && <button className="link-button" onClick={() => ordering.reorder(null)}><RotateCcw size={12} aria-hidden="true" />Volver al sugerido</button>}
+        </p>
+      )}
       <div className="task-filters" aria-label="Filtrar tareas">
         {options.map(({ id, label }) => <button key={id} aria-pressed={filter === id} className={filter === id ? "selected" : ""} onClick={() => setFilter(id)}>{label}{id === "all" && <span>{tasks.length}</span>}</button>)}
       </div>
@@ -837,11 +871,31 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
             const panelId = "subtasks-" + task.id;
             const client = clientOf(task);
             const quality = qualityState(task, links);
+            const position = shownMovable.indexOf(task.id);
+            const movable = position >= 0;
+            const rowClass = [open ? "expanded" : "", client ? "has-client" : "", dragging === task.id ? "dragging" : "",
+              dropTarget === task.id && dragging !== task.id ? "drop-target" : ""].filter(Boolean).join(" ");
             return (
               <Fragment key={task.id}>
-                <tr className={(open ? "expanded " : "") + (client ? "has-client" : "")} style={client ? clientStyle(clientInfo(client, registry).color) : undefined}>
+                <tr className={rowClass} style={client ? clientStyle(clientInfo(client, registry).color) : undefined} draggable={movable}
+                  onDragStart={movable ? (event) => { setDragging(task.id); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", task.id); } : undefined}
+                  onDragOver={movable && dragging ? (event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDropTarget(task.id); } : undefined}
+                  onDrop={movable ? (event) => { event.preventDefault(); if (dragging) moveNext(dragging, task.id); endDrag(); } : undefined}
+                  onDragEnd={endDrag}>
                   <td>
                     <div className="task-cell">
+                      {ordering && filter !== "done" && shownMovable.length > 1 && task.finishedAt === null && (
+                        movable ? (
+                          <span className="row-order">
+                            <button disabled={position === 0} onClick={() => moveNext(task.id, shownMovable[position - 1])}
+                              title="Subir" aria-label={"Subir " + task.title}><ChevronUp size={14} /></button>
+                            <button disabled={position === shownMovable.length - 1} onClick={() => moveNext(task.id, shownMovable[position + 1])}
+                              title="Bajar" aria-label={"Bajar " + task.title}><ChevronDown size={14} /></button>
+                          </span>
+                        ) : <span className="row-order fixed" title={ordering.sequence.includes(task.id) ? "Tiene hora fija: cambia su hora para moverla" : "Ya está en marcha"}>
+                          {ordering.sequence.includes(task.id) ? <Lock size={12} aria-hidden="true" /> : null}
+                        </span>
+                      )}
                       <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong>
                         <TaskSubtitle task={task}><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle></span></button>
                       {progress.total > 0 && (

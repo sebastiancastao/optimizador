@@ -8,7 +8,7 @@ import type { PlanTask } from "./ai";
 import AIPanel from "./ai-panel";
 import { ClientTag } from "./client-ui";
 import { dayWord, tasksForDay } from "./day";
-import type { DayOrder, OrderStep } from "./day-order";
+import { type DayOrder, moveInOrder, type OrderStep } from "./day-order";
 import { type DaySuggestion, dayPlanPayload, suggestionTask } from "./day-plan";
 import type { Findings } from "./patterns";
 import { clockTime, dayKey, durationLabel, fromLocalTime, type Task, type TaskFields } from "./tasks";
@@ -56,11 +56,8 @@ export function DayOrderCard({ order, date, now, open, start, reorder }: {
   // What can move, in the order shown; tasks that do not fit today keep their place after them.
   const movable = [...order.steps.filter((step) => !step.fixed).map((step) => step.taskId), ...order.later.map((item) => item.taskId)];
   const move = (id: string, to: number) => {
-    const from = movable.indexOf(id);
-    if (from < 0 || to < 0 || to >= movable.length || from === to) return;
-    const ids = movable.filter((item) => item !== id);
-    ids.splice(to, 0, id);
-    reorder(ids);
+    const ids = to >= 0 && to < movable.length ? moveInOrder(movable, id, movable[to]) : null;
+    if (ids) reorder(ids);
   };
   const drop = (target: string) => {
     if (dragging && dragging !== target) move(dragging, movable.indexOf(target));
