@@ -67,8 +67,17 @@ export type ClientTargets = Record<string, number>;
 /** What the user tells the analysis engine about their goals and priorities. It has its own date, like each client. */
 export type AnalysisContext = { text: string; changedAt: number };
 export const CONTEXT_LIMIT = 2000;
-/** clients: the saved clients and their colors; see clients.ts. */
-export type WorkspaceSettings = { clientTargets: ClientTargets; clients?: ClientRegistry; context?: AnalysisContext; changedAt: number };
+/** The order the user chose for a day's tasks, by id. An empty list means back to the suggested order. Each day has its own date. */
+export type DayOrderChoice = { ids: string[]; changedAt: number };
+/** Days kept (the newest by date) and tasks per day. Must match worker/workspace-api.mjs. */
+export const DAY_ORDER_DAYS = 31;
+export const DAY_ORDER_TASKS = 100;
+const dayKeyPattern = /^\d{4}-\d{2}-\d{2}$/;
+const orderIdPattern = /^[A-Za-z0-9-]{1,64}$/;
+/** clients: the saved clients and their colors; see clients.ts. dayOrders: by day (YYYY-MM-DD). */
+export type WorkspaceSettings = {
+  clientTargets: ClientTargets; clients?: ClientRegistry; context?: AnalysisContext; dayOrders?: Record<string, DayOrderChoice>; changedAt: number;
+};
 
 export function contextFrom(value: unknown): AnalysisContext | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -76,19 +85,33 @@ export function contextFrom(value: unknown): AnalysisContext | undefined {
   if (typeof text !== "string" || typeof changedAt !== "number" || !Number.isFinite(changedAt)) return undefined;
   return { text: text.slice(0, CONTEXT_LIMIT), changedAt };
 }
+
+export function dayOrdersFrom(value: unknown): Record<string, DayOrderChoice> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const entries = Object.entries(value).flatMap(([date, choice]): [string, DayOrderChoice][] => {
+    if (!dayKeyPattern.test(date) || !choice || typeof choice !== "object") return [];
+    const { ids, changedAt } = choice as Partial<DayOrderChoice>;
+    if (!Array.isArray(ids) || typeof changedAt !== "number" || !Number.isFinite(changedAt)) return [];
+    const valid = [...new Set(ids.filter((id): id is string => typeof id === "string" && orderIdPattern.test(id)))].slice(0, DAY_ORDER_TASKS);
+    return [[date, { ids: valid, changedAt }]];
+  }).sort(([a], [b]) => b.localeCompare(a)).slice(0, DAY_ORDER_DAYS);
+  return entries.length ? Object.fromEntries(entries.reverse()) : undefined;
+}
 /** settingsPending: the settings changed here and the cloud has not confirmed them yet. */
 export type CloudState = { initialized: boolean; pending: CloudChange[]; revision?: number; settingsPending?: boolean };
 export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState; settings?: WorkspaceSettings };
 
 export function settingsFrom(value: unknown): WorkspaceSettings | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { clientTargets, changedAt, clients, context } = value as Partial<WorkspaceSettings>;
+  const { clientTargets, changedAt, clients, context, dayOrders } = value as Partial<WorkspaceSettings>;
   if (typeof changedAt !== "number" || !clientTargets || typeof clientTargets !== "object" || Array.isArray(clientTargets)) return undefined;
   const analysisContext = contextFrom(context);
+  const orders = dayOrdersFrom(dayOrders);
   return {
     changedAt,
     clients: registryFrom(clients),
     ...(analysisContext ? { context: analysisContext } : {}),
+    ...(orders ? { dayOrders: orders } : {}),
     clientTargets: Object.fromEntries(Object.entries(clientTargets)
       .filter(([, weight]) => typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100)),
   };

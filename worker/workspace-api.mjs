@@ -118,7 +118,29 @@ function settingsFrom(input) {
     clientKeyPattern.test(key) && key === key.toLocaleLowerCase("es") &&
     typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100);
   const context = contextFrom(input.context);
-  return { clientTargets: Object.fromEntries(entries.slice(0, 200)), clients: clientsFrom(input.clients), ...(context ? { context } : {}), changedAt: input.changedAt };
+  const dayOrders = dayOrdersFrom(input.dayOrders);
+  return {
+    clientTargets: Object.fromEntries(entries.slice(0, 200)), clients: clientsFrom(input.clients), ...(context ? { context } : {}),
+    ...(dayOrders ? { dayOrders } : {}), changedAt: input.changedAt,
+  };
+}
+
+// The order the user chose for each day's tasks. Must match DAY_ORDER_DAYS and DAY_ORDER_TASKS in app/tasks.ts.
+const dayOrderDays = 31;
+const dayOrderTasks = 100;
+const dayKeyPattern = /^\d{4}-\d{2}-\d{2}$/;
+const orderIdPattern = /^[A-Za-z0-9-]{1,64}$/;
+function limitDayOrders(entries) {
+  const kept = entries.sort(([a], [b]) => b.localeCompare(a)).slice(0, dayOrderDays).reverse();
+  return kept.length ? Object.fromEntries(kept) : null;
+}
+function dayOrdersFrom(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  return limitDayOrders(Object.entries(input).flatMap(([date, choice]) => {
+    if (!dayKeyPattern.test(date) || !choice || !Array.isArray(choice.ids) || !timestamp(choice.changedAt)) return [];
+    const ids = [...new Set(choice.ids.filter((id) => typeof id === "string" && orderIdPattern.test(id)))].slice(0, dayOrderTasks);
+    return [[date, { ids, changedAt: choice.changedAt }]];
+  }));
 }
 
 // The user's context for the analyses: free text, kept whole with its own date.
@@ -138,10 +160,17 @@ function mergeSettings(current, incoming) {
     if (!clients[key] || record.updatedAt >= clients[key].updatedAt) clients[key] = record;
   }
   const context = !current.context || (incoming.context && incoming.context.changedAt >= current.context.changedAt) ? incoming.context : current.context;
+  // Each day's order merges on its own, newest first, like the context.
+  const orders = { ...current.dayOrders };
+  for (const [date, choice] of Object.entries(incoming.dayOrders ?? {})) {
+    if (!orders[date] || choice.changedAt >= orders[date].changedAt) orders[date] = choice;
+  }
+  const dayOrders = limitDayOrders(Object.entries(orders));
   return {
     clientTargets: newer ? incoming.clientTargets : current.clientTargets,
     clients: Object.fromEntries(limitClients(Object.entries(clients))),
     ...(context ? { context } : {}),
+    ...(dayOrders ? { dayOrders } : {}),
     changedAt: Math.max(current.changedAt, incoming.changedAt),
   };
 }

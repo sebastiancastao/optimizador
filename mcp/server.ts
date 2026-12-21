@@ -8,12 +8,12 @@ import { workspaceApi } from "../worker/workspace-api.mjs";
 import { parallelPlan } from "../app/agent-parallel";
 import { actionTypeLabels, breakdown, minutesIn, repeatedActions, tasksInPeriod } from "../app/actions";
 import { DAY, focusOnDay, tasksForDay, timeOnDay } from "../app/day";
-import { dayOrder } from "../app/day-order";
+import { type DayOrder, dayOrder } from "../app/day-order";
 import { dayPlan } from "../app/day-plan";
 import { changeLabel, effectLabels, type EffectId, factorKindLabels, isClear, systemFindings } from "../app/patterns";
 import { type Period, productivity } from "../app/productivity";
 import {
-  categories, type Category, clientOf, clockTime, CONTEXT_LIMIT, dayKey, elapsed, fromLocalTime, isAgentTask, newSubtask, newTask, qualityKinds,
+  categories, type Category, clientOf, clockTime, CONTEXT_LIMIT, DAY_ORDER_TASKS, dayKey, elapsed, fromLocalTime, isAgentTask, newSubtask, newTask, qualityKinds,
   recordStatusChanges, settingsFrom, type WorkspaceSettings, setTaskStatus, statusHistory, statusLabels, statusOf, subtaskProgress, type Task, type TaskStatus, trackTask,
 } from "../app/tasks";
 
@@ -50,6 +50,18 @@ const sync = async (env: Env, method: "GET" | "PATCH", body?: object) => (await 
 const load = (env: Env) => sync(env, "GET");
 /** The context the user wrote for the analyses, or "" without one. */
 const contextOf = (settings: WorkspaceSettings | undefined) => settings?.context?.text ?? "";
+
+function orderSummary(order: DayOrder) {
+  return {
+    ordenPropio: order.custom,
+    ordenSugerido: order.steps.map((step, index) => ({
+      paso: index + 1, hora: clockTime(step.start), minutos: step.minutes, titulo: step.title, cliente: step.client, tareaId: step.taskId,
+      horaFija: step.fixed, motivos: step.reasons, ...(step.warning ? { aviso: step.warning } : {}),
+    })),
+    noCabenHoy: order.later.map(({ taskId, title, minutes }) => ({ tareaId: taskId, titulo: title, minutos: minutes })),
+    notasDelOrden: order.notes,
+  };
+}
 
 /** Uploads the tasks that changed between two snapshots, with their status history updated. */
 async function save(env: Env, previous: Task[], next: Task[], now: number) {
@@ -150,7 +162,8 @@ export function createServer(env: Env) {
       "Pulso es la app de productividad personal del usuario: registra tareas, su tiempo con cronómetro, horas meta y clientes.",
       "Todas las horas son de Bogotá (UTC−5). Los hábitos (ejercicio, descanso, lectura…) se registran como tareas de categoría «personal».",
       "pulso_analisis_sistemico compara los días con y sin cada hábito, rutina o patrón: son correlaciones del historial del usuario, no causas.",
-      "Para sugerir tareas sistémicas para un día usa pulso_sugerir_dia y piensa más allá de lo que el usuario ya hace; crea tareas solo si el usuario lo pide.",
+      "Para sugerir tareas sistémicas para un día usa pulso_sugerir_dia y piensa más allá de lo que el usuario ya hace. Son propuestas: " +
+        "preséntalas para que el usuario elija y crea solo las que pida. Para cambiar el orden de las tareas del día usa pulso_ordenar_dia.",
       "Usa los ids que devuelven las herramientas; no los inventes. Antes de cambiar o terminar una tarea, confirma con el usuario si hay ambigüedad.",
       "Eliminar una tarea no se puede deshacer: confirma siempre con el usuario cuál es antes de usar pulso_eliminar_tarea.",
     ].join("\n"),
@@ -295,7 +308,8 @@ export function createServer(env: Env) {
       "«masAllaDeTuRutina»: cambios al sistema que el usuario aún no hace (revisar entregas de agentes, plantillas para lo que se desvía, " +
       "delegar a agentes, clientes desatendidos, revisión semanal). «ordenSugerido»: en qué orden hacer las tareas abiertas del día y por qué " +
       "(agentes primero, lo urgente y profundo en las mejores horas, revisiones cuando termina el agente, tareas cortas agrupadas). " +
-      "Incluye el contexto del usuario para proponer además ideas nuevas.",
+      "Si el usuario eligió su propio orden para el día, «ordenSugerido» lo sigue y «ordenPropio» es true. " +
+      "Incluye el contexto del usuario para proponer además ideas nuevas. Todo son propuestas: no crea ninguna tarea.",
     inputSchema: { fecha: z.string().optional().describe("AAAA-MM-DD; hoy si se omite") },
     annotations: read,
   }, tool(async ({ fecha }: { fecha?: string }) => {
@@ -306,7 +320,7 @@ export function createServer(env: Env) {
     const context = contextOf(settings);
     const findings = systemFindings(tasks, now);
     const suggestions = dayPlan(tasks, date, now, { findings, context, targets: settings?.clientTargets ?? {} });
-    const order = dayOrder(tasks, date, now, { findings, context });
+    const order = dayOrder(tasks, date, now, { findings, context, manual: settings?.dayOrders?.[date]?.ids });
     const show = (item: (typeof suggestions)[number]) => ({
       titulo: item.title,
       hora: item.start === null ? null : clockTime(item.start),
@@ -322,18 +336,42 @@ export function createServer(env: Env) {
       fecha: date,
       contextoDelUsuario: context || null,
       tareasYaPlaneadas: tasksForDay(tasks, date, now).filter((task) => task.finishedAt === null).map((task) => taskSummary(task, now)),
-      ordenSugerido: order.steps.map((step, index) => ({
-        paso: index + 1, hora: clockTime(step.start), minutos: step.minutes, titulo: step.title, cliente: step.client, tareaId: step.taskId,
-        motivos: step.reasons, ...(step.warning ? { aviso: step.warning } : {}),
-      })),
-      noCabenHoy: order.later.map(({ taskId, title, minutes }) => ({ tareaId: taskId, titulo: title, minutos: minutes })),
-      notasDelOrden: order.notes,
+      ...orderSummary(order),
       loQueYaFunciona: suggestions.filter((item) => item.group === "works").map(show),
       masAllaDeTuRutina: suggestions.filter((item) => item.group === "beyond").map(show),
       paraElAgente: "Además de estas, propone 2 a 4 tareas sistémicas nuevas que no estén en el historial ni en esta lista: que eliminen la causa de un trabajo " +
         "repetido, conviertan trabajo manual en sistema o agente, cierren un ciclo de retroalimentación o inviertan en los objetivos del contexto. " +
-        "Para crear una, usa pulso_crear_tarea con su hora como inicioPrevisto; si tiene tareaExistenteId, no la dupliques.",
+        "Preséntalas todas como propuestas y no crees ninguna sin que el usuario la elija. Si elige una, usa pulso_crear_tarea con su hora como " +
+        "inicioPrevisto; si tiene tareaExistenteId, no la dupliques.",
     };
+  }));
+
+  server.registerTool("pulso_ordenar_dia", {
+    title: "Ordenar las tareas de un día",
+    description: "Guarda el orden en que el usuario quiere hacer las tareas abiertas de un día (hoy por defecto, o uno futuro), como al arrastrarlas en la app. " +
+      "Las tareas con hora fija se quedan en su hora; las que no nombres conservan su lugar sugerido. Sin «tareaIds» vuelve al orden sugerido. " +
+      "Devuelve el orden con las horas recalculadas.",
+    inputSchema: {
+      fecha: z.string().optional().describe("AAAA-MM-DD; hoy si se omite"),
+      tareaIds: z.array(z.string()).min(1).max(DAY_ORDER_TASKS).optional().describe("Ids de las tareas del día, en el orden elegido"),
+    },
+    annotations: write,
+  }, tool(async ({ fecha, tareaIds }: { fecha?: string; tareaIds?: string[] }) => {
+    const now = Date.now();
+    const current = await request(env, "GET");
+    const date = fecha ? dayKey(parseLocal(fecha, "12:00")) : dayKey(now);
+    if (date < dayKey(now)) throw new PulsoError("Solo se puede ordenar hoy o un día futuro.");
+    const open = new Set(tasksForDay(current.tasks, date, now).filter((task) => task.finishedAt === null).map((task) => task.id));
+    const unknown = (tareaIds ?? []).filter((id) => !open.has(id));
+    if (unknown.length) throw new PulsoError("Estas tareas no están abiertas en " + date + ": " + unknown.join(", ") + ". Usa los ids de pulso_sugerir_dia.");
+    const settings: WorkspaceSettings = {
+      clientTargets: {}, changedAt: 0, ...current.settings,
+      dayOrders: { ...current.settings?.dayOrders, [date]: { ids: [...new Set(tareaIds ?? [])], changedAt: now } },
+    };
+    const saved = await request(env, "PATCH", { changes: [], settings });
+    const findings = systemFindings(saved.tasks, now);
+    const order = dayOrder(saved.tasks, date, now, { findings, context: contextOf(saved.settings), manual: saved.settings?.dayOrders?.[date]?.ids });
+    return { guardado: true, fecha: date, ...orderSummary(order) };
   }));
 
   server.registerTool("pulso_contexto", {

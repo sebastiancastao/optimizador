@@ -20,6 +20,8 @@ export type OrderStep = {
   title: string;
   client: string | null;
   kind: OrderKind;
+  /** Held at its own time (a meeting, a habit at its hour): it cannot be moved in the order. */
+  fixed: boolean;
   start: number;
   minutes: number;
   /** Why it goes here, most important first. */
@@ -32,6 +34,8 @@ export type DayOrder = {
   /** Tasks that do not fit before the end of the day. */
   later: { taskId: string; title: string; minutes: number }[];
   notes: string[];
+  /** The order follows the one the user chose instead of the suggested one. */
+  custom: boolean;
 };
 
 type Item = {
@@ -53,10 +57,13 @@ const isDayPlanning = (task: Task) => task.category === "planning" && /\b(plane\
 /**
  * The suggested order of a day's open tasks, with a start time and the reasons for each place.
  * Only today and later days get an order; a past day has nothing left to do.
+ * manual: the task ids in the order the user chose. Those tasks keep that order, one after another;
+ * tasks not in it (added later) keep their suggested place. Fixed commitments stay at their time either way.
  */
-export function dayOrder(tasks: Task[], date: string, now: number, { findings, context = "" }: { findings: Findings; context?: string }): DayOrder {
+export function dayOrder(tasks: Task[], date: string, now: number,
+  { findings, context = "", manual = [] }: { findings: Findings; context?: string; manual?: string[] }): DayOrder {
   const today = dayKey(now);
-  if (date < today) return { steps: [], later: [], notes: [] };
+  if (date < today) return { steps: [], later: [], notes: [], custom: false };
   const dayStart = fromLocalTime(date);
   const isToday = date === today;
   const minuteOf = (at: number) => Math.round((at - dayStart) / minute);
@@ -179,20 +186,28 @@ export function dayOrder(tasks: Task[], date: string, now: number, { findings, c
   }
 
   const fixed = items.filter((item) => item.at !== null).map((item) => ({ item, start: item.at!, end: item.at! + item.minutes }));
-  const flexible = items.filter((item) => item.at === null)
+  const suggested = items.filter((item) => item.at === null)
     .sort((a, b) => rank[a.kind] - rank[b.kind] || b.score - a.score || (a.task.goal ?? Infinity) - (b.task.goal ?? Infinity));
+  // The places of the tasks the user ordered are filled with them, in their order; the rest stay where Pulso put them.
+  const chosen = new Map(manual.map((id, index) => [id, index]));
+  const mine = suggested.filter((item) => chosen.has(item.task.id)).sort((a, b) => chosen.get(a.task.id)! - chosen.get(b.task.id)!);
+  const custom = mine.length > 0;
+  let next = 0;
+  const flexible = custom ? suggested.map((item) => chosen.has(item.task.id) ? mine[next++] : item) : suggested;
 
   /**
    * Places each item, in order, in the earliest free time where it fits, so a gap before a fixed commitment is not lost.
+   * In the user's own order no item starts before the one above it, so the times read in the order they chose.
    * Reviews wait for their agent: launched in this order, it is done after its own estimate; never launched, at the end of the day.
    */
   function schedule(order: Item[]) {
     const placed: { item: Item; start: number; end: number }[] = [];
     const later: Item[] = [];
     const ends = new Map(agentEnds);
+    let previous = begin;
     for (const item of order) {
       const after = item.waitsFor === null ? 0 : ends.get(item.waitsFor) ?? DAY_END;
-      let start = Math.max(begin, after);
+      let start = Math.max(begin, after, custom ? previous : 0);
       for (let moved = true; moved;) {
         moved = false;
         for (const block of [...fixed, ...placed]) {
@@ -207,12 +222,14 @@ export function dayOrder(tasks: Task[], date: string, now: number, { findings, c
         continue;
       }
       placed.push({ item, start, end: start + item.minutes });
+      previous = start;
       if (item.kind === "launch") ends.set(item.task.id, start + LAUNCH_MINUTES + (item.task.effort ?? 30));
     }
     return { placed, later };
   }
 
   // Work that would miss its goal moves up: before the first task (after running work, agents and planning) whose goal is later.
+  // The user's own order is not changed: it only gets the warning.
   const slack = 10;
   const isLate = (entry: { item: Item; end: number }) => {
     const goal = entry.item.task.goal;
@@ -221,7 +238,7 @@ export function dayOrder(tasks: Task[], date: string, now: number, { findings, c
   let order = flexible;
   let result = schedule(order);
   const settled = new Set<Item>();
-  for (let round = 0; round < 2 * order.length; round++) {
+  for (let round = 0; !custom && round < 2 * order.length; round++) {
     const late = result.placed.filter((entry) => isLate(entry) && !settled.has(entry.item))
       .sort((a, b) => a.item.task.goal! - b.item.task.goal!)[0]?.item;
     if (!late) break;
@@ -234,8 +251,14 @@ export function dayOrder(tasks: Task[], date: string, now: number, { findings, c
     result = schedule(order);
   }
 
+  // In the user's own order, a reason must not claim a place the user changed.
+  const ownWords: Partial<Record<OrderKind, string>> = {
+    launch: "Agente: mientras trabaja tú sigues con lo demás",
+    planning: "Planeación del día",
+  };
   const steps: OrderStep[] = [...fixed, ...result.placed].sort((a, b) => a.start - b.start).map(({ item, start, end }) => {
     const reasons = [...item.reasons];
+    if (chosen.has(item.task.id) && ownWords[item.kind]) reasons[0] = ownWords[item.kind]!;
     if (item.kind === "deep" && peak.has(Math.floor(start / 60))) reasons.push("Es de tus horas más productivas");
     const planned = item.task.plannedStart != null && dayKey(item.task.plannedStart) === date ? minuteOf(item.task.plannedStart) : null;
     if (planned !== null && item.at === null && Math.abs(planned - start) >= 15) reasons.push("La tenías a las " + clockTime(at(planned)));
@@ -244,7 +267,7 @@ export function dayOrder(tasks: Task[], date: string, now: number, { findings, c
     const warning = item.at === null && goal !== null && goal >= (isToday ? now : dayStart) && at(end) > goal + slack * minute
       ? "No alcanza su meta de las " + clockTime(goal) + ": empieza antes, acórtala o delégala." : null;
     return {
-      taskId: item.task.id, title: item.task.title, client: clientOf(item.task), kind: item.kind, start: at(start), minutes: item.minutes,
+      taskId: item.task.id, title: item.task.title, client: clientOf(item.task), kind: item.kind, fixed: item.at !== null, start: at(start), minutes: item.minutes,
       reasons, warning,
     };
   });
@@ -265,5 +288,6 @@ export function dayOrder(tasks: Task[], date: string, now: number, { findings, c
     steps,
     later: result.later.map(({ task, minutes }) => ({ taskId: task.id, title: task.title, minutes })),
     notes,
+    custom,
   };
 }

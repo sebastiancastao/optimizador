@@ -78,6 +78,38 @@ test("a review waits for the agent it checks, and what does not fit is left for 
   assert.match(result.notes.at(-1)!, /^No caben 1 tarea/);
 });
 
+test("follows the order the user chose: fixed commitments stay, unlisted tasks keep their place and goals only warn", () => {
+  const tasks = [
+    task("plan", { title: "Planeación del día", category: "planning", effort: 15, plannedStart: at("07:00") }),
+    task("deep", { title: "Auditoría técnica", effort: 60, goal: at("09:00") }),
+    task("mail", { title: "Responder correos", category: "admin", effort: 15, goal: at("18:00") }),
+    task("call", { title: "Reunión con el cliente", category: "meetings", effort: 30, plannedStart: at("08:00") }),
+    task("agent", { title: "Informe de pagos", execution: "agent", effort: 40, goal: at("18:00") }),
+  ];
+  const suggested = order(tasks);
+  assert.equal(suggested.custom, false);
+  assert.deepEqual(suggested.steps.map((step) => step.title),
+    ["Informe de pagos", "Planeación del día", "Responder correos", "Reunión con el cliente", "Auditoría técnica"]);
+
+  // The user wants the emails first and the audit last; the agent is not in the list, so it keeps its place.
+  const mine = dayOrder(tasks, date, now, { findings: systemFindings(tasks, now), manual: ["mail", "plan", "call", "deep"] });
+  assert.equal(mine.custom, true);
+  assert.deepEqual(mine.steps.map((step) => step.title),
+    ["Informe de pagos", "Responder correos", "Planeación del día", "Reunión con el cliente", "Auditoría técnica"]);
+  const call = mine.steps.find((step) => step.title === "Reunión con el cliente")!;
+  assert.equal(call.start, at("08:00"));
+  assert.equal(call.fixed, true);
+  // The audit is not moved back up to make its goal: the user only gets the warning.
+  const audit = mine.steps.find((step) => step.title === "Auditoría técnica")!;
+  assert.equal(audit.start, at("08:30"));
+  assert.match(audit.warning!, /^No alcanza su meta de las 09:00/);
+  // Times read in the user's order.
+  const starts = mine.steps.map((step) => step.start);
+  assert.deepEqual(starts, [...starts].sort((a, b) => a - b));
+  // An empty list is the suggested order again.
+  assert.equal(dayOrder(tasks, date, now, { findings: systemFindings(tasks, now), manual: [] }).custom, false);
+});
+
 test("today starts now, past fixed times stop holding a task, and past days have no order", () => {
   const morning = fromLocalTime(date, "11:02");
   const tasks = [

@@ -22,7 +22,7 @@ import { DAY, dayHeading, dayWord, focusOnDay, tasksForDay } from "./day";
 import { DayNav, DayOverview, type DayScope } from "./day-nav";
 import { dayOrder } from "./day-order";
 import { dayPlan } from "./day-plan";
-import DayPlanCard from "./day-plan-card";
+import DayPlanCard, { DayOrderCard } from "./day-plan-card";
 import HandwritingReader from "./handwriting-reader";
 import ParallelTimeline from "./parallel-timeline";
 import { systemFindings } from "./patterns";
@@ -322,6 +322,17 @@ export default function Workspace() {
     setToast("Tarea de " + qualityKinds[option.kind].toLocaleLowerCase("es") + " creada.", { label: "Abrir", run: () => setOverlay({ kind: "task", id: created.id }) });
   }
 
+  /** Saves the order the user chose for a day's tasks, or goes back to the suggested one (null). Past days are dropped. */
+  function saveDayOrder(day: string, ids: string[] | null) {
+    const timestamp = Date.now();
+    const firstDay = dayKey(timestamp);
+    updateSettings((settings) => {
+      const kept = Object.entries(settings.dayOrders ?? {}).filter(([key]) => key >= firstDay && key !== day);
+      return { ...settings, dayOrders: Object.fromEntries([...kept, [day, { ids: ids ?? [], changedAt: timestamp }]]) };
+    });
+    if (ids === null) setToast("Volviste al orden sugerido.");
+  }
+
   /** Adds a suggested systemic task to the day as it is; it can be opened and changed right after. */
   function addSuggested(fields: TaskFields) {
     const timestamp = Date.now();
@@ -456,7 +467,10 @@ export default function Workspace() {
   const daySuggestions = useMemo(() => dayPlan(tasks, date, now, { findings, context: analysisContext, targets: clientTargets }),
     [tasks, date, findings, analysisContext, clientTargets, patternClock]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const suggestedOrder = useMemo(() => dayOrder(tasks, date, now, { findings, context: analysisContext }), [tasks, date, findings, analysisContext, patternClock]);
+  const manualOrder = data.settings?.dayOrders?.[date]?.ids;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const suggestedOrder = useMemo(() => dayOrder(tasks, date, now, { findings, context: analysisContext, manual: manualOrder }),
+    [tasks, date, findings, analysisContext, manualOrder, patternClock]);
   const dayStart = fromLocalTime(date);
   const dayListTitle = dayHeading("Tareas", date, now);
   const editTask = overlay?.kind === "task" ? tasks.find(({ id }) => id === overlay.id) : undefined;
@@ -553,8 +567,10 @@ export default function Workspace() {
                   {date === today && <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />}
                   {date === today && agentCard}
                   {recommendations}
-                  {date >= today && <DayPlanCard suggestions={daySuggestions} order={suggestedOrder} tasks={tasks} findings={findings} date={date} now={now}
-                    add={addSuggested} open={openTask} start={(id) => track(id, "start")} />}
+                  {date >= today && <DayOrderCard order={suggestedOrder} date={date} now={now} open={openTask} start={(id) => track(id, "start")}
+                    reorder={(ids) => saveDayOrder(date, ids)} />}
+                  {date >= today && <DayPlanCard suggestions={daySuggestions} tasks={tasks} findings={findings} date={date} now={now}
+                    add={addSuggested} open={openTask} />}
                   {date === today && <SystemInsights findings={findings} open={openTask} compact />}
                   <DayOverview tasks={tasks} dayTasks={dayTasks} date={date} now={now} edit={openTask} />
                   <ParallelTimeline tasks={tasks} now={now} date={date} compact edit={openTask} track={track} />

@@ -46,7 +46,7 @@ test("lists read-only and write tools", async (t) => {
   const { tools } = await client.listTools();
   const readOnly = tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
   assert.deepEqual(readOnly.sort(), ["pulso_analisis_sistemico", "pulso_buscar_tareas", "pulso_productividad", "pulso_resumen_dia", "pulso_sugerir_dia", "pulso_ver_tarea"]);
-  assert.equal(tools.length, 12);
+  assert.equal(tools.length, 13);
   assert.equal(tools.find((tool) => tool.name === "pulso_eliminar_tarea")?.annotations?.destructiveHint, true);
 });
 
@@ -72,6 +72,8 @@ test("saves the analysis context from Claude, keeps it across devices and sugges
   assert.ok(Array.isArray(plan.loQueYaFunciona) && Array.isArray(plan.masAllaDeTuRutina));
   assert.ok(plan.tareasYaPlaneadas.some((task: { titulo: string }) => task.titulo === "Optimizar landing"));
   assert.match(plan.paraElAgente, /tareas sistémicas nuevas/);
+  assert.match(plan.paraElAgente, /no crees ninguna sin que el usuario la elija/);
+  assert.equal(plan.ordenPropio, false);
   // Late in the day the open tasks no longer fit and are listed apart; either way the running agent is not a step.
   const ordered = [...plan.ordenSugerido, ...plan.noCabenHoy] as { titulo: string }[];
   assert.ok(ordered.some((step) => step.titulo === "Optimizar landing"));
@@ -153,7 +155,7 @@ test("the remote endpoint hides itself without the right token and speaks MCP ov
   await client.connect(new StreamableHTTPClientTransport(new URL("https://pulso.example/api/mcp/" + token), {
     fetch: (input, init) => POST(new Request(input, init), route(token)),
   }));
-  assert.equal((await client.listTools()).tools.length, 12);
+  assert.equal((await client.listTools()).tools.length, 13);
   const result = await client.callTool({ name: "pulso_crear_tarea", arguments: { titulo: "Desde Claude", categoria: "planning" } }) as { isError?: boolean };
   assert.equal(result.isError, undefined);
   assert.equal(db.tasks()[0].title, "Desde Claude");
@@ -219,4 +221,41 @@ test("the newest analysis context wins across devices, and settings without one 
   await patch({ clientTargets: {}, changedAt: Date.now(), context: { text: "Viejo", changedAt: 1 } });
   await patch({ clientTargets: { vozy: 50 }, changedAt: Date.now() + 1 });
   assert.equal((await call("pulso_contexto")).data.contexto, "Nuevo");
+});
+
+test("saves the user's order for a day, keeps it across devices and goes back to the suggested one", async (t) => {
+  fakeSupabase(t);
+  const { call } = await connect();
+  const tomorrow = dayKey(Date.now() + 24 * 3600_000);
+  const create = async (titulo: string, extra: Record<string, unknown> = {}) =>
+    (await call("pulso_crear_tarea", { titulo, categoria: "focus", minutosPrevistos: 30, inicioPrevisto: tomorrow + " 09:00", ...extra })).data.creada.id as string;
+  const audit = await create("Auditoría técnica", { horaMeta: tomorrow + " 18:00" });
+  const mail = await create("Responder correos", { categoria: "admin", minutosPrevistos: 15 });
+  const call1 = await create("Reunión semanal", { categoria: "meetings", inicioPrevisto: tomorrow + " 10:00" });
+
+  const unknown = await call("pulso_ordenar_dia", { fecha: tomorrow, tareaIds: [mail, "1-nope"] });
+  assert.equal(unknown.error, true);
+  assert.match(unknown.text, /1-nope/);
+
+  const saved = await call("pulso_ordenar_dia", { fecha: tomorrow, tareaIds: [mail, audit] });
+  assert.equal(saved.error, false, saved.text);
+  assert.equal(saved.data.ordenPropio, true);
+  const flexible = (steps: { tareaId: string; horaFija: boolean }[]) => steps.filter((step) => !step.horaFija).map((step) => step.tareaId);
+  assert.deepEqual(flexible(saved.data.ordenSugerido), [mail, audit]);
+  assert.equal(saved.data.ordenSugerido.find((step: { tareaId: string }) => step.tareaId === call1).hora, "10:00");
+
+  // Another device sends older settings: the newer order for the day stays.
+  const { workspaceApi } = await import("../worker/workspace-api.mjs");
+  const env = { SUPABASE_URL: "https://test.supabase.co", SUPABASE_SECRET_KEY: "sb_secret_test" };
+  await workspaceApi(new Request("http://localhost/api/workspace", {
+    method: "PATCH", headers: { "oai-authenticated-user-id": "test", "content-type": "application/json" },
+    body: JSON.stringify({ changes: [], settings: { clientTargets: {}, changedAt: Date.now() + 5, dayOrders: { [tomorrow]: { ids: [audit, mail], changedAt: 1 } } } }),
+  }), env);
+  const plan = (await call("pulso_sugerir_dia", { fecha: tomorrow })).data;
+  assert.equal(plan.ordenPropio, true);
+  assert.deepEqual(flexible(plan.ordenSugerido), [mail, audit]);
+
+  const reset = await call("pulso_ordenar_dia", { fecha: tomorrow });
+  assert.equal(reset.data.ordenPropio, false);
+  assert.deepEqual(flexible(reset.data.ordenSugerido), [audit, mail]);
 });
