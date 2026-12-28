@@ -103,7 +103,7 @@ export const requestChat = (data: object, signal?: AbortSignal, code?: string) =
 
 async function askAI<T>(kind: AIKind | "chat", data: object, signal?: AbortSignal, code = tabCode): Promise<{ result: T; model?: string } | AIFailure> {
   try {
-    if (code && !/^[A-Za-z0-9_-]{1,128}$/.test(code)) return { error: "Código incorrecto. Revisa el código privado de Pulso.", needsCode: true };
+    if (code && !/^[A-Za-z0-9_@.!#$%&*+-]{1,128}$/.test(code)) return { error: "Código incorrecto. Revisa el código privado de Pulso.", needsCode: true };
     const response = await fetch("/api/ai", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(code && { Authorization: "Bearer " + code }) },

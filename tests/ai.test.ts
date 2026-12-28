@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { POST } from "../app/api/ai/route";
 
-const code = "demo-access";
+const code = "demo-access@1";
 const origin = "https://pulso.example";
 process.env.OPENAI_API_KEY = "mock-key";
 process.env.PULSO_AI_CODE_SHA256 = createHash("sha256").update(code).digest("hex");

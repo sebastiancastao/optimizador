@@ -13,7 +13,7 @@ function json(value: object, status: number, headers: Record<string, string> = {
 
 function validCode(code: string | undefined) {
   const expected = process.env.PULSO_AI_CODE_SHA256;
-  if (!code || !expected || !/^[0-9a-f]{64}$/i.test(expected) || !/^[A-Za-z0-9_-]{1,128}$/.test(code)) return false;
+  if (!code || !expected || !/^[0-9a-f]{64}$/i.test(expected) || !/^[A-Za-z0-9_@.!#$%&*+-]{1,128}$/.test(code)) return false;
   return timingSafeEqual(createHash("sha256").update(code).digest(), Buffer.from(expected, "hex"));
 }
 

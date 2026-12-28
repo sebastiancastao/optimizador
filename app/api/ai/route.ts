@@ -10,7 +10,7 @@ function denied(error: string, status: number) {
 export async function POST(request: Request) {
   const expected = process.env.PULSO_AI_CODE_SHA256;
   if (!expected || !/^[0-9a-f]{64}$/i.test(expected)) return denied("ai_access_unconfigured", 503);
-  const code = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_-]{1,128})$/i)?.[1];
+  const code = request.headers.get("authorization")?.match(/^Bearer ([A-Za-z0-9_@.!#$%&*+-]{1,128})$/i)?.[1];
   if (!code || !timingSafeEqual(createHash("sha256").update(code).digest(), Buffer.from(expected, "hex"))) {
     return denied("ai_code_required", 401);
   }
