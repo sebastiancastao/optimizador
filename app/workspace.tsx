@@ -2,15 +2,21 @@
 
 import {
   Activity, Bot, Building2, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, ClipboardList,
-  Clock3, Copy, FileText, Flag, LayoutGrid, ListChecks, Lock, Mail, MoreHorizontal,
+  Clock3, Copy, FileText, Flag, Gift, HeartPulse, LayoutGrid, ListChecks, Lock, Mail, MoreHorizontal,
   Pause, Pencil, Play, Plus, RotateCcw, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
 } from "lucide-react";
 import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import ActionRecommendations from "./action-recommendations";
 import { parallelPlan } from "./agent-parallel";
 import AgentParallelCard from "./agent-parallel-card";
-import { AnalysisContextText } from "./ai-panel";
+import type { ChatActivity, ChatReply } from "./ai";
+import { AnalysisContextText, WellbeingSummary } from "./ai-panel";
 import Analysis from "./analysis";
+import { applyActivities, chatPayload, plannedFields, undoActivities } from "./chat";
+import ChatPanel, { type Recorded } from "./chat-panel";
+import {
+  type Checkin, type CheckinFields, live, newCheckin, newRecordId, type Prize, putRecord, removeRecord, type Wellbeing, type WellbeingKind,
+} from "./checkins";
 import { ClientDot, ClientsContext, clientStyle, ClientTag, TaskSubtitle } from "./client-ui";
 import {
   allClients, type ClientColor, type ClientFilter, clientInfo, clientKey, cleanClientName, matchesClient, NO_CLIENT, registerClients, removeClient,
@@ -18,6 +24,7 @@ import {
 } from "./clients";
 import ClientsView, { ClientEditor } from "./clients-view";
 import { acceptUpload, changeSettings, type CloudStatus, connectDevice, queueChanges, syncWorkspace } from "./cloud";
+import { useCompanion } from "./companion";
 import { DAY, dayHeading, dayWord, focusOnDay, tasksForDay } from "./day";
 import { DayNav, DayOverview, type DayScope } from "./day-nav";
 import { dayOrder, moveInOrder } from "./day-order";
@@ -26,6 +33,7 @@ import DayPlanCard, { DayOrderCard } from "./day-plan-card";
 import HandwritingReader from "./handwriting-reader";
 import ParallelTimeline from "./parallel-timeline";
 import { systemFindings } from "./patterns";
+import PrizesView from "./prizes-view";
 import { type QualityLinks, qualityLinks, type QualityOption, qualityOptions, qualityState, qualityTaskFields, reviewOf } from "./quality";
 import QualityPanel from "./quality-dialog";
 import { RewardBadge, RewardField, Rewards } from "./reward-ui";
@@ -37,6 +45,8 @@ import {
   opportunitiesFor, qualityKinds, recordStatusChanges, type RewardMode, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
   subtaskProgress, type Task, type TaskFields, type TaskStatus, taskMeta, tasksToPause, timeAfter, timerLabel, trackTask, type WorkspaceData, type WorkspaceSettings,
 } from "./tasks";
+import { pointsBalance, systemIndex, wellbeingPayload, wellbeingPoints } from "./wellbeing";
+import WellbeingView, { CheckinForm, pendingReading, SystemIndexCard } from "./wellbeing-view";
 
 const initialTime = Date.UTC(2026, 10, 25, 15);
 const emptyWorkspace: WorkspaceData = { version: 1, tasks: [] };
@@ -46,6 +56,8 @@ const localInput = (timestamp: number) => dayKey(timestamp) + "T" + clockTime(ti
 const navigation = [
   { id: "resumen", label: "Resumen", icon: LayoutGrid },
   { id: "tareas", label: "Mis tareas", icon: ListChecks },
+  { id: "bienestar", label: "Bienestar", icon: HeartPulse },
+  { id: "recompensas", label: "Recompensas", icon: Gift },
   { id: "clientes", label: "Clientes", icon: Building2 },
   { id: "paralelo", label: "En paralelo", icon: ChartNoAxesGantt },
   { id: "automatizacion", label: "Automatización", icon: Sparkles },
@@ -263,6 +275,58 @@ export default function Workspace() {
     setToast(text ? "Contexto guardado. Lo usarán los próximos análisis." : "Contexto borrado.");
   }
 
+  const updateWellbeing = (change: (wellbeing: Wellbeing | undefined) => Wellbeing | undefined) =>
+    updateSettings((settings) => ({ ...settings, wellbeing: change(settings.wellbeing) }));
+  const forget = (kind: WellbeingKind, id: string) => updateWellbeing((current) => removeRecord(current, kind, id, Date.now()));
+  const putCheckin = (checkin: Checkin) => updateWellbeing((current) => putRecord(current, "checkins", checkin));
+
+  /** Saves how you are. Answering a camera reading corrects it, and keeps the estimate to calibrate the next ones. */
+  function saveCheckin(fields: CheckinFields, reading?: Checkin) {
+    const timestamp = Date.now();
+    putCheckin(reading ? { ...reading, ...fields, confirmed: true, updatedAt: timestamp } : newCheckin("manual", fields, timestamp));
+    setNow(timestamp);
+    setToast("Registro guardado. Entra en tus análisis.");
+  }
+
+  /** Records what the chat understood: how you are, what it learned about you and what you did. */
+  function recordChat(reply: ChatReply): Recorded | undefined {
+    const timestamp = Date.now();
+    const labels: string[] = [];
+    const undo: (() => void)[] = [];
+    if (reply.checkin) {
+      const checkin = newCheckin("chat", reply.checkin, timestamp);
+      putCheckin(checkin);
+      labels.push("Estado registrado");
+      undo.push(() => forget("checkins", checkin.id));
+    }
+    const known = new Set(live(latestData().settings?.wellbeing, "memories").map(({ text }) => text.toLocaleLowerCase("es")));
+    for (const { area, text } of reply.memories) {
+      if (known.has(text.toLocaleLowerCase("es"))) continue;
+      const memory = { id: newRecordId(), area, text, updatedAt: timestamp };
+      updateWellbeing((current) => putRecord(current, "memories", memory));
+      labels.push("Aprendí: " + text);
+      undo.push(() => forget("memories", memory.id));
+    }
+    const before = latestData().tasks;
+    const { tasks: after, applied } = applyActivities(before, reply.activities, timestamp);
+    if (applied.length) {
+      for (const { taskId } of applied) registerClient(after.find(({ id }) => id === taskId)?.client);
+      commit(() => after, timestamp);
+      const saved = latestData().tasks;
+      labels.push(...applied.map(({ label }) => label));
+      undo.push(() => commit((items) => undoActivities(items, before, saved, applied.map(({ taskId }) => taskId))));
+    }
+    setNow(timestamp);
+    return labels.length ? { labels, undo: () => { for (const step of undo) step(); } } : undefined;
+  }
+
+  function redeemPrize(prize: Prize) {
+    const timestamp = Date.now();
+    const id = newRecordId();
+    updateWellbeing((current) => putRecord(current, "redemptions", { id, name: prize.name, cost: prize.cost, at: timestamp, updatedAt: timestamp }));
+    setToast("Disfruta «" + prize.name + "». Te lo ganaste.", { label: "Deshacer", run: () => forget("redemptions", id) });
+  }
+
   /** The systemic move while an agent works: a task to improve its instruction. */
   function improveAgent(agent: Task) {
     const option = qualityOptions(agent, Date.now()).find(({ kind }) => kind === "prompt");
@@ -450,7 +514,15 @@ export default function Workspace() {
   // Habits, routines and day patterns are recomputed when the tasks change, and at most every 5 minutes while a timer runs.
   const patternClock = Math.floor(now / (5 * minute));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const findings = useMemo(() => systemFindings(tasks, now), [tasks, patternClock]);
+  const checkins = useMemo(() => live(data.settings?.wellbeing, "checkins"), [data.settings?.wellbeing]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const findings = useMemo(() => systemFindings(tasks, now, checkins), [tasks, checkins, patternClock]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const bonus = useMemo(() => wellbeingPoints(tasks, checkins, now), [tasks, checkins, patternClock]);
+  const wellbeing = data.settings?.wellbeing;
+  const index = systemIndex(tasks, checkins, dayKey(now), now);
+  const reading = pendingReading(checkins, now);
+  const companion = useCompanion(tasks, checkins, now, putCheckin);
   const analysisContext = data.settings?.context?.text ?? "";
   const plan = parallelPlan(tasks, now, { findings, context: analysisContext });
   const agentCard = plan && (
@@ -505,6 +577,8 @@ export default function Workspace() {
   const pageDescriptions = {
     resumen: "Organiza tu tiempo y descubre qué puedes delegar a la IA.",
     tareas: "Registra lo que haces y fija una hora meta para terminar.",
+    bienestar: "Tu cuerpo, tu mente y tu trabajo son un solo sistema. Mira cómo se afectan.",
+    recompensas: "Cambia tus puntos por cosas que disfrutas.",
     clientes: "Distingue a tus clientes por color y revisa sus tareas en un solo lugar.",
     paralelo: "Compara tu horario con el de tus agentes de IA.",
     automatizacion: "Encuentra tareas que puedes simplificar con un agente de IA.",
@@ -518,6 +592,7 @@ export default function Workspace() {
   return (
     <ClientsContext.Provider value={registry}>
     <AnalysisContextText.Provider value={analysisContext}>
+    <WellbeingSummary.Provider value={() => wellbeing ? wellbeingPayload(tasks, wellbeing, now) : null}>
     <div className="workspace">
       <aside className="sidebar">
         <a href="#resumen" className="brand" aria-label="Pulso, ir al resumen">
@@ -572,6 +647,10 @@ export default function Workspace() {
                 <div className="dashboard-main">
                   {date === today && <FocusCards running={running} lastPaused={lastPaused} nextTask={nextTask} now={now} track={track} edit={openTask} add={addTask} />}
                   {date === today && agentCard}
+                  {date === today && <SystemIndexCard index={index} tasks={tasks} now={now} open={openTask} compact />}
+                  {date === today && (reading || !checkins.some(({ at, confirmed }) => confirmed && dayKey(at) === today)) && (
+                    <CheckinForm key={reading?.id ?? "new"} reading={reading} askSleep={!checkins.some(({ at, sleep }) => sleep !== null && dayKey(at) === today)} save={saveCheckin} />
+                  )}
                   {recommendations}
                   {date >= today && <DayOrderCard order={suggestedOrder} date={date} now={now} open={openTask} start={(id) => track(id, "start")}
                     reorder={(ids) => saveDayOrder(date, ids)} />}
@@ -597,6 +676,11 @@ export default function Workspace() {
                 : <TaskList tasks={tasks} {...taskListProps} />}
             </div>
           )}
+          {view === "bienestar" && <WellbeingView tasks={tasks} wellbeing={wellbeing} index={index} now={now} companion={companion} open={openTask}
+            saveCheckin={saveCheckin} forget={forget} />}
+          {view === "recompensas" && <PrizesView wellbeing={wellbeing} balance={pointsBalance(tasks, wellbeing, bonus)} bonus={bonus} now={now}
+            savePrize={(name, cost) => updateWellbeing((current) => putRecord(current, "prizes", { id: newRecordId(), name, cost, updatedAt: Date.now() }))}
+            removePrize={(id) => forget("prizes", id)} redeem={redeemPrize} undoRedeem={(id) => forget("redemptions", id)} />}
           {view === "clientes" && (
             <ClientsView tasks={tasks} now={now} registry={registry} links={links} filter={clientFilter} setFilter={setClientFilter} editClient={editClient}>
               <TaskList tasks={tasks} {...taskListProps} fixedClient />
@@ -645,12 +729,15 @@ export default function Workspace() {
         closeOverlay();
         setToast("Tarea marcada para un agente de IA.");
       }} />}
+      <ChatPanel record={recordChat} add={(activity: ChatActivity) => addSuggested(plannedFields(activity))}
+        build={(messages) => chatPayload(messages, latestData().tasks, latestData().settings?.wellbeing, analysisContext, findings, Date.now())} />
       <div className="toast-region" role="status" aria-live="polite">{toast && (
         <div className="toast"><CheckCircle2 size={19} />{toast.message}
           {toast.action && <button className="toast-action" onClick={() => { setToastState(null); toast.action!.run(); }}>{toast.action.label}</button>}
         </div>
       )}</div>
     </div>
+    </WellbeingSummary.Provider>
     </AnalysisContextText.Provider>
     </ClientsContext.Provider>
   );

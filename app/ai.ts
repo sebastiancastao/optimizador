@@ -1,3 +1,5 @@
+import type { MemoryArea } from "./checkins";
+
 export type AIKind = "day" | "actions" | "system" | "plan";
 export type AITone = "positive" | "warning" | "neutral";
 export type SystemModel = {
@@ -73,8 +75,33 @@ function storeInsight(key: string, entry: AIEntry) {
   }
 }
 
-export async function requestInsight(kind: AIKind, cacheKey: string, data: object, signature: string, signal?: AbortSignal, code = tabCode):
-  Promise<{ entry: AIEntry } | { error: string; needsCode?: boolean }> {
+export type ChatActivity = {
+  title: string; client: string | null; category: PlanTask["category"]; taskId: string | null;
+  state: "done" | "doing" | "planned"; minutes: number | null; ended: string | null;
+};
+/** What the chat understood from your last message, besides its reply. */
+export type ChatReply = {
+  reply: string;
+  checkin: { mood: number | null; energy: number | null; stress: number | null; body: number | null; sleep: number | null; note: string } | null;
+  activities: ChatActivity[];
+  memories: { area: MemoryArea; text: string }[];
+  suggestions: string[];
+};
+
+type AIFailure = { error: string; needsCode?: boolean };
+
+export async function requestInsight(kind: AIKind, cacheKey: string, data: object, signature: string, signal?: AbortSignal, code?: string):
+  Promise<{ entry: AIEntry } | AIFailure> {
+  const reply = await askAI<AIInsight>(kind, data, signal, code);
+  if ("error" in reply) return reply;
+  const entry = { result: reply.result, at: Date.now(), signature, model: reply.model };
+  storeInsight(cacheKey, entry);
+  return { entry };
+}
+
+export const requestChat = (data: object, signal?: AbortSignal, code?: string) => askAI<ChatReply>("chat", data, signal, code);
+
+async function askAI<T>(kind: AIKind | "chat", data: object, signal?: AbortSignal, code = tabCode): Promise<{ result: T; model?: string } | AIFailure> {
   try {
     if (code && !/^[A-Za-z0-9_-]{1,128}$/.test(code)) return { error: "Código incorrecto. Revisa el código privado de Pulso.", needsCode: true };
     const response = await fetch("/api/ai", {
@@ -84,7 +111,7 @@ export async function requestInsight(kind: AIKind, cacheKey: string, data: objec
       body: JSON.stringify({ kind, data }),
       signal,
     });
-    const body = await response.json().catch(() => null) as { result?: AIInsight; model?: string; error?: string } | null;
+    const body = await response.json().catch(() => null) as { result?: T; model?: string; error?: string } | null;
     if (!response.ok || !body?.result) {
       if (body?.error === "ai_code_required") {
         tabCode = "";
@@ -94,9 +121,7 @@ export async function requestInsight(kind: AIKind, cacheKey: string, data: objec
       return { error: errorMessages[body?.error ?? ""] ?? "No se pudo contactar con ChatGPT. Inténtalo de nuevo en un momento." };
     }
     tabCode = code;
-    const entry = { result: body.result, at: Date.now(), signature, model: body.model };
-    storeInsight(cacheKey, entry);
-    return { entry };
+    return { result: body.result, model: body.model };
   } catch (error) {
     if ((error as Error)?.name === "AbortError") return { error: "" };
     return { error: "Sin conexión con el servidor. Revisa tu conexión e inténtalo de nuevo." };

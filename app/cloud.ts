@@ -1,3 +1,4 @@
+import { mergeWellbeing } from "./checkins";
 import {
   type CloudChange, type CloudState, isAgentTask, isExampleTask, settingsFrom, type Task, type WorkspaceData, type WorkspaceSettings, trackTask,
 } from "./tasks";
@@ -64,7 +65,9 @@ export function acceptUpload(
   const pending = latest.cloud?.pending.filter((change) => !confirmed.has(change.token)) ?? [];
   const settingsPending = Boolean(latest.cloud?.settingsPending) &&
     (remoteSettings === undefined || sentSettings === undefined || settingsJson(latest.settings) !== sentSettings);
-  const settings = settingsPending || !remoteSettings ? latest.settings : remoteSettings;
+  // Check-ins, memories and prizes are joined, never replaced: a server that does not know them yet must not erase them here.
+  const wellbeing = mergeWellbeing(remoteSettings?.wellbeing, latest.settings?.wellbeing);
+  const settings = settingsPending || !remoteSettings ? latest.settings : { ...remoteSettings, ...(wellbeing ? { wellbeing } : {}) };
   if (revision !== undefined && revision < (latest.cloud?.revision ?? 0)) {
     return { ...latest, cloud: { initialized: true, pending, revision: latest.cloud?.revision, settingsPending } };
   }

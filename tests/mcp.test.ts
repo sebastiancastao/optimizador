@@ -46,7 +46,7 @@ test("lists read-only and write tools", async (t) => {
   const { tools } = await client.listTools();
   const readOnly = tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
   assert.deepEqual(readOnly.sort(), ["pulso_analisis_sistemico", "pulso_buscar_tareas", "pulso_productividad", "pulso_resumen_dia", "pulso_sugerir_dia", "pulso_ver_tarea"]);
-  assert.equal(tools.length, 13);
+  assert.equal(tools.length, 14);
   assert.equal(tools.find((tool) => tool.name === "pulso_eliminar_tarea")?.annotations?.destructiveHint, true);
 });
 
@@ -155,7 +155,7 @@ test("the remote endpoint hides itself without the right token and speaks MCP ov
   await client.connect(new StreamableHTTPClientTransport(new URL("https://pulso.example/api/mcp/" + token), {
     fetch: (input, init) => POST(new Request(input, init), route(token)),
   }));
-  assert.equal((await client.listTools()).tools.length, 13);
+  assert.equal((await client.listTools()).tools.length, 14);
   const result = await client.callTool({ name: "pulso_crear_tarea", arguments: { titulo: "Desde Claude", categoria: "planning" } }) as { isError?: boolean };
   assert.equal(result.isError, undefined);
   assert.equal(db.tasks()[0].title, "Desde Claude");

@@ -10,6 +10,8 @@ const toneIcons = { positive: CheckCircle2, warning: AlertTriangle, neutral: Inf
 
 /** The context the user wrote for the analyses. Every AI request carries it. */
 export const AnalysisContextText = createContext("");
+/** Builds the summary of your state for the analyses. New check-ins do not make an answer out of date. */
+export const WellbeingSummary = createContext<() => object | null>(() => null);
 
 /**
  * A card that asks ChatGPT about some data and shows the answer.
@@ -37,6 +39,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   const request = useRef<AbortController | null>(null);
   const autoTried = useRef("");
   const context = useContext(AnalysisContextText).trim();
+  const wellbeing = useContext(WellbeingSummary);
   // A new context makes the last answer out of date, like new data does.
   const hashed = signatureOf(signature + (context ? "\u0000" + context : ""));
 
@@ -54,7 +57,9 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
     request.current = controller;
     setLoading(true);
     setError("");
-    const reply = await requestInsight(kind, cacheKey, { ...build(), ...(context ? { contextoDelUsuario: context } : {}) }, hashed, controller.signal, code);
+    const bienestar = wellbeing();
+    const data = { ...build(), ...(context ? { contextoDelUsuario: context } : {}), ...(bienestar ? { bienestar } : {}) };
+    const reply = await requestInsight(kind, cacheKey, data, hashed, controller.signal, code);
     if (controller.signal.aborted) return;
     setLoading(false);
     setNeedsCode("error" in reply && Boolean(reply.needsCode));
@@ -109,7 +114,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
         <p className="ai-empty">{kind === "system" ? "El análisis incluye descripciones, clientes, pasos pendientes, tiempos y premios."
           : kind === "plan" ? "ChatGPT leerá tu contexto, tus patrones y tus rutinas para proponer tareas que todavía no haces."
           : "ChatGPT revisará estos datos y te dará conclusiones y próximos pasos."}{" "}
-          {auto ? "Los datos de tus tareas se envían a OpenAI cuando pulsas el botón, o solos si ya desbloqueaste la IA en esta pestaña." : "Los datos de tus tareas se envían a OpenAI solo cuando pulsas el botón."}</p>
+          {auto ? "Los datos de tus tareas y tu bienestar se envían a OpenAI cuando pulsas el botón, o solos si ya desbloqueaste la IA en esta pestaña." : "Los datos de tus tareas y tu bienestar se envían a OpenAI solo cuando pulsas el botón."}</p>
       )}
       {!entry && map}
       {loading && !entry && <div className="ai-skeleton" aria-hidden="true"><i /><i /><i /></div>}

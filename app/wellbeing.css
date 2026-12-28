@@ -1,0 +1,84 @@
+/* Wellbeing, prizes and the system index */
+.wellbeing { display: grid; gap: 20px; max-width: 980px; }
+.wellbeing > .card, .system-index, .checkin { min-width: 0; padding: 16px 19px; }
+.wellbeing h2, .checkin h2 { display: flex; align-items: center; gap: 8px; font-size: 1.105rem; line-height: 1.2; letter-spacing: -.025em; font-weight: 735; }
+.checkin > p, .prize-balance p { margin-top: 4px; color: var(--muted); font-size: .8125rem; }
+
+.system-total { color: var(--brand); font-size: 2rem; font-weight: 760; line-height: 1; letter-spacing: -.04em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.system-total small { margin-left: 4px; color: var(--muted); font-size: .75rem; font-weight: 600; letter-spacing: 0; }
+.dimension-list { display: grid; gap: 9px; margin: 14px 0 0; padding: 0; list-style: none; }
+.dimension-list li { display: grid; grid-template-columns: 150px minmax(60px, 1fr) 30px minmax(0, 1.6fr); align-items: center; gap: 12px; font-size: .8125rem; font-weight: 620; }
+.dimension-list strong { text-align: right; font-variant-numeric: tabular-nums; }
+.dimension-list small { color: var(--muted); font-size: .75rem; font-weight: 500; line-height: 1.35; }
+.dimension-bar { height: 8px; border-radius: 5px; background: #eef0f7; overflow: hidden; }
+.dimension-bar i { display: block; height: 100%; border-radius: 5px; background: var(--brand); transition: width .3s ease; }
+.system-tip { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: #f0efff; color: #3f465c; font-size: .8125rem; }
+.system-tip strong { color: #2a2f42; }
+.system-index > .button { margin-top: 12px; min-height: 36px; }
+
+.scale { min-width: 0; margin: 12px 0 0; padding: 0; border: 0; }
+.scale legend { padding: 0; color: #414860; font-size: .8125rem; font-weight: 650; }
+.scale > div { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin-top: 5px; }
+.scale label { position: relative; display: grid; place-items: center; min-height: 38px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: #fbfbfe; color: #4b5369; font-size: .75rem; font-weight: 600; line-height: 1.2; text-align: center; cursor: pointer; }
+.scale label:hover { border-color: #b9b6f3; }
+.scale label.selected { border-color: var(--brand); background: var(--brand); color: #fff; }
+.scale input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.scale label:focus-within { outline: 2px solid #5957e6; outline-offset: 2px; }
+.checkin-extra { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 14px; }
+.checkin-extra label { flex: 1 1 130px; min-width: 0; color: #414860; font-size: .8125rem; font-weight: 650; }
+.checkin-extra label:has([type="text"]) { flex-grow: 4; }
+.checkin-extra input, .sensor-hours select { display: block; width: 100%; min-height: 41px; margin-top: 4px; padding: 6px 9px; border: 1px solid #dfe2ef; border-radius: 8px; background: #fff; }
+
+.switch-row { display: flex; align-items: flex-start; gap: 11px; margin-top: 14px; cursor: pointer; }
+.switch-row input { flex: none; width: 19px; height: 19px; margin: 1px 0 0; accent-color: var(--brand); }
+.switch-row strong { display: flex; align-items: center; gap: 6px; font-size: .875rem; font-weight: 660; }
+.switch-row small { display: block; margin-top: 2px; color: var(--muted); font-size: .75rem; line-height: 1.45; }
+.sensor-hours { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 14px; }
+.sensor-hours label { color: #414860; font-size: .8125rem; font-weight: 650; }
+
+.wellbeing-scroll { overflow-x: auto; margin-top: 10px; }
+.wellbeing-week table { width: 100%; border-collapse: collapse; font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.wellbeing-week th, .wellbeing-week td { padding: 7px 8px; border-top: 1px solid var(--border); text-align: right; white-space: nowrap; }
+.wellbeing-week thead th { border-top: 0; color: var(--muted); font-size: .75rem; font-weight: 620; }
+.wellbeing-week th:first-child { text-align: left; font-weight: 620; }
+
+.record-list ul, .prizes ul { display: grid; margin: 10px 0 0; padding: 0; list-style: none; }
+.record-list li, .prizes li { display: flex; align-items: center; gap: 11px; min-height: 42px; padding: 6px 0; border-top: 1px solid var(--border); font-size: .8125rem; }
+.record-list li > span:not(.factor-kind), .prizes li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.record-list li small, .prizes li small { display: block; color: var(--muted); font-size: .75rem; }
+.record-list time { color: var(--brand-dark); font-weight: 700; font-variant-numeric: tabular-nums; }
+.record-list li > strong { color: #86570c; font-variant-numeric: tabular-nums; }
+.prizes li .button { min-height: 34px; }
+.prize-balance { display: flex; align-items: center; gap: 12px; }
+
+/* Chat */
+.chat-toggle { position: fixed; z-index: 5; right: 18px; bottom: 18px; display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 17px; border: 0; border-radius: 24px; background: var(--brand); color: #fff; font-size: .875rem; font-weight: 680; box-shadow: 0 6px 18px #2a289055; }
+.chat-toggle:hover { background: var(--brand-dark); }
+.toast-region { bottom: 78px; }
+.chat-panel { position: fixed; z-index: 5; right: 18px; bottom: 78px; display: flex; flex-direction: column; width: min(400px, calc(100vw - 36px)); height: min(610px, calc(100dvh - 100px)); padding: 14px; box-shadow: 0 16px 48px #191a4d38; }
+.chat-panel header { display: flex; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.chat-panel h2 { font-size: 1.0625rem; font-weight: 720; letter-spacing: -.02em; }
+.chat-panel header p, .chat-note { color: var(--muted); font-size: .75rem; line-height: 1.45; }
+.chat-messages { display: flex; flex: 1; flex-direction: column; gap: 9px; min-height: 0; padding: 12px 2px; overflow-y: auto; }
+.chat-message { max-width: 88%; font-size: .875rem; line-height: 1.45; }
+.chat-message > p { padding: 8px 11px; border-radius: 12px; background: #f1f2f8; overflow-wrap: anywhere; white-space: pre-wrap; }
+.chat-message.user { align-self: flex-end; }
+.chat-message.user > p { background: var(--brand); color: #fff; }
+.chat-recorded { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 5px; padding: 6px 9px; border-radius: 8px; background: #ecf8f2; color: #24563f; font-size: .75rem; }
+.chat-recorded svg { margin-right: 4px; }
+.chat-recorded .link-button { white-space: nowrap; }
+.chat-suggestions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.chat-suggestions button { display: inline-flex; align-items: center; gap: 3px; min-height: 30px; padding: 3px 10px; border: 1px solid #d9d8fc; border-radius: 15px; background: #f8f7ff; color: var(--brand-dark); font-size: .75rem; font-weight: 620; text-align: left; }
+.chat-suggestions button:hover { background: #eeedff; }
+.chat-form { display: flex; align-items: end; gap: 8px; }
+.chat-form textarea { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid #dfe2ef; border-radius: 9px; resize: none; font-size: 1rem; line-height: 1.35; }
+.chat-form .button { width: 44px; min-height: 44px; padding: 0; }
+.content { padding-bottom: 96px; }
+
+@media (max-width: 640px) {
+  .dimension-list li { grid-template-columns: minmax(0, 1fr) 90px 30px; gap: 4px 10px; }
+  .dimension-list small { grid-column: 1 / -1; }
+  .scale label { font-size: .6875rem; }
+  .chat-toggle span { display: none; }
+  .chat-toggle { width: 50px; justify-content: center; padding: 0; }
+}

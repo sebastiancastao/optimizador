@@ -1,3 +1,4 @@
+import { type Wellbeing, wellbeingFrom } from "./checkins";
 import { type ClientRegistry, registryFrom } from "./clients";
 
 export const TIME_ZONE = "America/Bogota";
@@ -74,9 +75,10 @@ export const DAY_ORDER_DAYS = 31;
 export const DAY_ORDER_TASKS = 100;
 const dayKeyPattern = /^\d{4}-\d{2}-\d{2}$/;
 const orderIdPattern = /^[A-Za-z0-9-]{1,64}$/;
-/** clients: the saved clients and their colors; see clients.ts. dayOrders: by day (YYYY-MM-DD). */
+/** clients: the saved clients and their colors; see clients.ts. dayOrders: by day (YYYY-MM-DD). wellbeing: see checkins.ts. */
 export type WorkspaceSettings = {
-  clientTargets: ClientTargets; clients?: ClientRegistry; context?: AnalysisContext; dayOrders?: Record<string, DayOrderChoice>; changedAt: number;
+  clientTargets: ClientTargets; clients?: ClientRegistry; context?: AnalysisContext; dayOrders?: Record<string, DayOrderChoice>;
+  wellbeing?: Wellbeing; changedAt: number;
 };
 
 export function contextFrom(value: unknown): AnalysisContext | undefined {
@@ -103,15 +105,17 @@ export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState; set
 
 export function settingsFrom(value: unknown): WorkspaceSettings | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { clientTargets, changedAt, clients, context, dayOrders } = value as Partial<WorkspaceSettings>;
+  const { clientTargets, changedAt, clients, context, dayOrders, wellbeing } = value as Partial<WorkspaceSettings>;
   if (typeof changedAt !== "number" || !clientTargets || typeof clientTargets !== "object" || Array.isArray(clientTargets)) return undefined;
   const analysisContext = contextFrom(context);
   const orders = dayOrdersFrom(dayOrders);
+  const states = wellbeingFrom(wellbeing);
   return {
     changedAt,
     clients: registryFrom(clients),
     ...(analysisContext ? { context: analysisContext } : {}),
     ...(orders ? { dayOrders: orders } : {}),
+    ...(states ? { wellbeing: states } : {}),
     clientTargets: Object.fromEntries(Object.entries(clientTargets)
       .filter(([, weight]) => typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100)),
   };

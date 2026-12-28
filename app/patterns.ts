@@ -1,4 +1,5 @@
 import { actionTypeOf, repeatedActions } from "./actions";
+import type { Checkin } from "./checkins";
 import { weekdayOf, weekdays } from "./productivity";
 import { clockTime, dayKey, fromLocalTime, isAgentTask, personalIntervals, plainText, type Session, statusOf, type Task } from "./tasks";
 
@@ -39,21 +40,24 @@ export function habitOf(task: Task): HabitId | null {
 }
 
 export type Comparison = {
-  unit: "minutes" | "tasks" | "rate";
+  /** score: a level from 1 to 5, such as your mood. */
+  unit: "minutes" | "tasks" | "rate" | "score";
   with: number;
   without: number;
   daysWith: number;
   daysWithout: number;
-  /** Relative change for minutes and tasks (0.2 = 20 % more); difference for rates (0.2 = 20 points). */
+  /** Relative change for minutes, tasks and scores (0.2 = 20 % more); difference for rates (0.2 = 20 points). */
   change: number | null;
 };
-export type EffectId = "sameDay" | "nextDay" | "after" | "completed" | "onTime";
+export type EffectId = "sameDay" | "nextDay" | "after" | "completed" | "onTime" | "mood" | "energy";
 export const effectLabels: Record<EffectId, string> = {
   sameDay: "Trabajo ese día",
   nextDay: "Trabajo al día siguiente",
   after: "Trabajo en las 3 h siguientes",
   completed: "Tareas terminadas ese día",
   onTime: "Metas cumplidas a tiempo",
+  mood: "Ánimo ese día",
+  energy: "Energía ese día",
 };
 
 export type Frequency = {
@@ -247,7 +251,26 @@ type Context = {
   workDays: string[];
   isWorkDay: Set<string>;
   work: Task[];
+  /** How you felt each day with check-ins, by day. */
+  feelings: Map<string, Feelings>;
 };
+
+type Feelings = Record<"mood" | "energy" | "stress" | "sleep", number | null>;
+
+/** The average of each day. What you said counts; camera estimates only fill the days without it. */
+function feelingsByDay(checkins: Checkin[]) {
+  const byDay = new Map<string, Checkin[]>();
+  for (const checkin of checkins) byDay.set(dayKey(checkin.at), [...(byDay.get(dayKey(checkin.at)) ?? []), checkin]);
+  return new Map([...byDay].map(([key, list]): [string, Feelings] => {
+    const average = (field: keyof Feelings) => {
+      const known = list.filter((checkin) => checkin[field] !== null);
+      const said = known.filter((checkin) => checkin.confirmed);
+      const values = (said.length ? said : known).map((checkin) => checkin[field]!);
+      return values.length ? mean(values) : null;
+    };
+    return [key, { mood: average("mood"), energy: average("energy"), stress: average("stress"), sleep: average("sleep") }];
+  }));
+}
 
 /** Compares the work days with an activity against those without it. */
 function activityFactor(ctx: Context, id: string, label: string, kind: "habit" | "routine", members: Task[]): Factor | null {
@@ -271,6 +294,14 @@ function activityFactor(ctx: Context, id: string, label: string, kind: "habit" |
   if (completed) effects.completed = completed;
   const onTime = compareRate(data, withDays, withoutDays);
   if (onTime) effects.onTime = onTime;
+
+  // How you felt, on any day with a check-in: habits matter on days off too.
+  for (const id of kind === "habit" ? ["mood", "energy"] as const : []) {
+    const known = [...ctx.feelings].filter(([key, feelings]) => feelings[id] !== null && fromLocalTime(key) >= ctx.from);
+    const values = (has: boolean) => known.filter(([key]) => byDay.has(key) === has).map(([, feelings]) => feelings[id]!);
+    const comparison = compare("score", values(true), values(false));
+    if (comparison) effects[id] = comparison;
+  }
 
   // Right after the activity, against the same hours of the days without it.
   const timed = withDays.map((key) => byDay.get(key)!).filter((occurrence) => occurrence.end + AFTER <= ctx.now);
@@ -436,6 +467,18 @@ function activityActions(factor: Factor): SystemAction[] {
         " días. Pulso necesita al menos " + MIN_DAYS + " días de trabajo con " + lower + " y " + MIN_DAYS + " sin él para medir cómo te afecta.",
     });
   }
+  // A habit can be worth keeping for how it makes you feel, whatever it does to your hours.
+  const feeling = (["energy", "mood"] as const).find((id) => isClear(factor.effects[id]) && factor.effects[id]!.change! > 0);
+  if (feeling) {
+    const comparison = factor.effects[feeling]!;
+    const level = (value: number) => (Math.round(value * 10) / 10).toLocaleString("es-CO");
+    result.push({
+      ...base, id: factor.id + ":feel", tone: "positive", score: comparison.change! * confidenceWeight[confidenceOf(comparison)],
+      title: "Con " + lower + " te sientes mejor",
+      detail: "Tu " + (feeling === "mood" ? "ánimo" : "energía") + " es de " + level(comparison.with) + " sobre 5 los días que lo haces y de " + level(comparison.without) +
+        " los que no (" + comparison.daysWith + " días con, " + comparison.daysWithout + " sin). Cuídalo aunque no sume horas de trabajo.",
+    });
+  }
   // A habit that stopped deserves a nudge even before its effect is known.
   if (frequency.lastDaysAgo >= 10 && frequency.days >= MIN_DAYS && factor.kind === "habit" && !factor.main) {
     result.push({
@@ -466,11 +509,20 @@ function patternActions(factor: Factor): SystemAction[] {
     return [{ ...base, id: "pattern:meetings", tone: "warning", score, title: "Agrupa tus reuniones en menos días",
       detail: evidence + " Concéntralas en dos o tres días y protege los demás para el trabajo profundo." }];
   }
+  if (factor.id === "pattern:sleep" && effect.change > 0) {
+    return [{ ...base, id: "pattern:sleep", tone: "positive", score, title: "Protege tus 7 horas de sueño", detail: evidence + " Fija una hora para cerrar el día y trátala como una meta." }];
+  }
+  if (factor.id === "pattern:energy" && effect.change > 0) {
+    return [{ ...base, id: "pattern:energy", tone: "positive", score, title: "Pon lo importante donde tienes energía", detail: evidence + " Cuando tu energía sea baja, elige tareas ligeras y recupérate antes de lo profundo." }];
+  }
+  if (factor.id === "pattern:stress" && effect.change < 0) {
+    return [{ ...base, id: "pattern:stress", tone: "warning", score, title: "Baja tu estrés para rendir mejor", detail: evidence + " Reduce los compromisos de esos días y deja una pausa entre bloques." }];
+  }
   return [];
 }
 
 /** Your habits, routines and day patterns over the last 90 days, what each one does to your work, and what to try. */
-export function systemFindings(tasks: Task[], now: number): Findings {
+export function systemFindings(tasks: Task[], now: number, checkins: Checkin[] = []): Findings {
   const today = midnightOf(now);
   const own = tasks.filter((task) => !isAgentTask(task));
   const earliest = Math.min(today, ...own.flatMap((task) => [task.createdAt, ...task.sessions.map(({ start }) => start)]));
@@ -489,7 +541,7 @@ export function systemFindings(tasks: Task[], now: number): Findings {
     const key = dayKey(midnight + hour);
     if ((all.work.get(key) ?? 0) >= WORK_DAY_MINUTES || all.completed.get(key)) workDays.push(key);
   }
-  const ctx: Context = { now, from, windowDays, workDays, isWorkDay: new Set(workDays), work };
+  const ctx: Context = { now, from, windowDays, workDays, isWorkDay: new Set(workDays), work, feelings: feelingsByDay(checkins) };
 
   const factors: Factor[] = [];
   for (const family of habitFamilies) {
@@ -548,6 +600,20 @@ export function systemFindings(tasks: Task[], now: number): Findings {
     if (factor) factors.push(factor);
   }
 
+  // Your physical and emotional state, from the check-ins.
+  const states: [string, string, string, string, keyof Feelings, number][] = [
+    ["sleep", "Dormir 7 h o más", "Días que dormiste 7 h o más", "Días que dormiste menos", "sleep", 7],
+    ["energy", "Energía alta", "Días con energía alta", "Días con menos energía", "energy", 3.5],
+    ["stress", "Estrés alto", "Días con estrés alto", "Días con menos estrés", "stress", 3.5],
+  ];
+  for (const [id, label, withLabel, withoutLabel, field, threshold] of states) {
+    const factor = patternFactor(ctx, "pattern:" + id, label, withLabel, withoutLabel, (key) => {
+      const value = ctx.feelings.get(key)?.[field] ?? null;
+      return value === null ? null : value >= threshold;
+    });
+    if (factor) factors.push(factor);
+  }
+
   const habitsFound = factors.some(({ kind }) => kind === "habit");
   const actions = factors.flatMap((factor) => factor.kind === "pattern" ? patternActions(factor) : activityActions(factor));
   if (!habitsFound && workDays.length >= MIN_DAYS) {
@@ -567,7 +633,8 @@ export function systemFindings(tasks: Task[], now: number): Findings {
 export function patternsPayload(findings: Findings) {
   const round = (value: number) => Math.round(value * 10) / 10;
   const value = (comparison: Comparison, side: "with" | "without") => comparison.unit === "rate"
-    ? Math.round(comparison[side] * 100) + " %" : comparison.unit === "minutes" ? Math.round(comparison[side]) + " min" : round(comparison[side]) + " tareas";
+    ? Math.round(comparison[side] * 100) + " %" : comparison.unit === "minutes" ? Math.round(comparison[side]) + " min"
+    : round(comparison[side]) + (comparison.unit === "score" ? " de 5" : " tareas");
   return {
     ventanaDias: findings.windowDays,
     diasDeTrabajo: findings.workDays,

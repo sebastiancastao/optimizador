@@ -1,3 +1,5 @@
+import { mergeWellbeing, wellbeingFrom } from "./wellbeing-data.mjs";
+
 const bodyLimit = 2_000_000;
 const taskIdPattern = /^(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d+-[a-z0-9]+)$/;
 // Must match RUNNING_LIMIT in app/tasks.ts.
@@ -119,9 +121,10 @@ function settingsFrom(input) {
     typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100);
   const context = contextFrom(input.context);
   const dayOrders = dayOrdersFrom(input.dayOrders);
+  const wellbeing = wellbeingFrom(input.wellbeing);
   return {
     clientTargets: Object.fromEntries(entries.slice(0, 200)), clients: clientsFrom(input.clients), ...(context ? { context } : {}),
-    ...(dayOrders ? { dayOrders } : {}), changedAt: input.changedAt,
+    ...(dayOrders ? { dayOrders } : {}), ...(wellbeing ? { wellbeing } : {}), changedAt: input.changedAt,
   };
 }
 
@@ -166,11 +169,13 @@ function mergeSettings(current, incoming) {
     if (!orders[date] || choice.changedAt >= orders[date].changedAt) orders[date] = choice;
   }
   const dayOrders = limitDayOrders(Object.entries(orders));
+  const wellbeing = mergeWellbeing(current.wellbeing, incoming.wellbeing);
   return {
     clientTargets: newer ? incoming.clientTargets : current.clientTargets,
     clients: Object.fromEntries(limitClients(Object.entries(clients))),
     ...(context ? { context } : {}),
     ...(dayOrders ? { dayOrders } : {}),
+    ...(wellbeing ? { wellbeing } : {}),
     changedAt: Math.max(current.changedAt, incoming.changedAt),
   };
 }

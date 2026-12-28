@@ -7,13 +7,14 @@ import {
 import { clockTime, durationLabel, fromLocalTime } from "./tasks";
 
 const toneIcons = { positive: CheckCircle2, warning: AlertTriangle, neutral: Info };
-const effectOrder: EffectId[] = ["sameDay", "nextDay", "after", "completed", "onTime"];
+const effectOrder: EffectId[] = ["sameDay", "nextDay", "after", "completed", "onTime", "mood", "energy"];
 const confidenceLabels = { insuficiente: "Pocos datos", baja: "Evidencia baja", media: "Evidencia media", alta: "Evidencia alta" };
 
 function valueLabel(comparison: Comparison, side: "with" | "without") {
   const value = comparison[side];
   if (comparison.unit === "rate") return Math.round(value * 100) + " %";
   if (comparison.unit === "tasks") return (Math.round(value * 10) / 10).toLocaleString("es-CO");
+  if (comparison.unit === "score") return (Math.round(value * 10) / 10).toLocaleString("es-CO") + " de 5";
   return durationLabel(Math.round(value));
 }
 

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { workspaceApi } from "../worker/workspace-api.mjs";
 import { parallelPlan } from "../app/agent-parallel";
 import { actionTypeLabels, breakdown, minutesIn, repeatedActions, tasksInPeriod } from "../app/actions";
+import { type CheckinFields, live, newCheckin, putRecord, wellbeingLimits } from "../app/checkins";
 import { DAY, focusOnDay, tasksForDay, timeOnDay } from "../app/day";
 import { type DayOrder, dayOrder } from "../app/day-order";
 import { dayPlan } from "../app/day-plan";
@@ -16,6 +17,8 @@ import {
   categories, type Category, clientOf, clockTime, CONTEXT_LIMIT, DAY_ORDER_TASKS, dayKey, elapsed, fromLocalTime, isAgentTask, newSubtask, newTask, qualityKinds,
   recordStatusChanges, settingsFrom, type WorkspaceSettings, setTaskStatus, statusHistory, statusLabels, statusOf, subtaskProgress, type Task, type TaskStatus, trackTask,
 } from "../app/tasks";
+
+import { pointsBalance, wellbeingPayload, wellbeingPoints } from "../app/wellbeing";
 
 type Env = Record<string, string | undefined>;
 const minute = 60_000;
@@ -164,6 +167,7 @@ export function createServer(env: Env) {
       "pulso_analisis_sistemico compara los días con y sin cada hábito, rutina o patrón: son correlaciones del historial del usuario, no causas.",
       "Para sugerir tareas sistémicas para un día usa pulso_sugerir_dia y piensa más allá de lo que el usuario ya hace. Son propuestas: " +
         "preséntalas para que el usuario elija y crea solo las que pida. Para cambiar el orden de las tareas del día usa pulso_ordenar_dia.",
+      "La productividad es un sistema: antes de proponer más carga, mira con pulso_bienestar la energía, el sueño y el estrés del usuario.",
       "Usa los ids que devuelven las herramientas; no los inventes. Antes de cambiar o terminar una tarea, confirma con el usuario si hay ambigüedad.",
       "Eliminar una tarea no se puede deshacer: confirma siempre con el usuario cuál es antes de usar pulso_eliminar_tarea.",
     ].join("\n"),
@@ -180,7 +184,7 @@ export function createServer(env: Env) {
     const now = Date.now();
     const { tasks, settings } = await request(env, "GET");
     const date = fecha ? dayKey(parseLocal(fecha, "12:00")) : dayKey(now);
-    const plan = parallelPlan(tasks, now, { findings: systemFindings(tasks, now), context: contextOf(settings) });
+    const plan = parallelPlan(tasks, now, { findings: systemFindings(tasks, now, live(settings?.wellbeing, "checkins")), context: contextOf(settings) });
     const day = tasksForDay(tasks, date, now);
     const open = day.filter((task) => task.finishedAt === null);
     return {
@@ -261,7 +265,7 @@ export function createServer(env: Env) {
   }, tool(async () => {
     const now = Date.now();
     const { tasks, settings } = await request(env, "GET");
-    const findings = systemFindings(tasks, now);
+    const findings = systemFindings(tasks, now, live(settings?.wellbeing, "checkins"));
     return {
       contextoDelUsuario: contextOf(settings) || null,
       ventanaDias: findings.windowDays,
@@ -287,7 +291,7 @@ export function createServer(env: Env) {
         efectos: Object.fromEntries((Object.keys(factor.effects) as EffectId[]).map((id) => {
           const comparison = factor.effects[id]!;
           const show = (value: number) => comparison.unit === "rate" ? Math.round(value * 100) + " %"
-            : comparison.unit === "minutes" ? Math.round(value) + " min" : Math.round(value * 10) / 10 + " tareas";
+            : comparison.unit === "minutes" ? Math.round(value) + " min" : Math.round(value * 10) / 10 + (comparison.unit === "score" ? " de 5" : " tareas");
           return [effectLabels[id], {
             [factor.withLabel]: show(comparison.with), [factor.withoutLabel]: show(comparison.without),
             cambio: changeLabel(comparison), dias: comparison.daysWith + " con / " + comparison.daysWithout + " sin", claro: isClear(comparison),
@@ -318,7 +322,7 @@ export function createServer(env: Env) {
     const date = fecha ? dayKey(parseLocal(fecha, "12:00")) : dayKey(now);
     if (date < dayKey(now)) throw new PulsoError("Las sugerencias son para hoy o un día futuro.");
     const context = contextOf(settings);
-    const findings = systemFindings(tasks, now);
+    const findings = systemFindings(tasks, now, live(settings?.wellbeing, "checkins"));
     const suggestions = dayPlan(tasks, date, now, { findings, context, targets: settings?.clientTargets ?? {} });
     const order = dayOrder(tasks, date, now, { findings, context, manual: settings?.dayOrders?.[date]?.ids });
     const show = (item: (typeof suggestions)[number]) => ({
@@ -369,7 +373,7 @@ export function createServer(env: Env) {
       dayOrders: { ...current.settings?.dayOrders, [date]: { ids: [...new Set(tareaIds ?? [])], changedAt: now } },
     };
     const saved = await request(env, "PATCH", { changes: [], settings });
-    const findings = systemFindings(saved.tasks, now);
+    const findings = systemFindings(saved.tasks, now, live(saved.settings?.wellbeing, "checkins"));
     const order = dayOrder(saved.tasks, date, now, { findings, context: contextOf(saved.settings), manual: saved.settings?.dayOrders?.[date]?.ids });
     return { guardado: true, fecha: date, ...orderSummary(order) };
   }));
@@ -389,6 +393,42 @@ export function createServer(env: Env) {
     };
     const saved = await request(env, "PATCH", { changes: [], settings });
     return { guardado: true, contexto: contextOf(saved.settings) || null };
+  }));
+
+  const level = z.number().min(1).max(5).optional();
+  server.registerTool("pulso_bienestar", {
+    title: "Bienestar y sistema personal",
+    description: "Cómo está el usuario (ánimo, energía, estrés, cuerpo, sueño), su índice sistémico de hoy por dimensiones, lo que Pulso sabe de él y sus puntos. " +
+      "Sin datos solo lo lee; con alguno registra cómo está ahora. Registra únicamente lo que el usuario haya dicho. No es un diagnóstico.",
+    inputSchema: {
+      animo: level.describe("1 muy mal, 5 muy bien"), energia: level.describe("1 sin energía, 5 muy alta"), estres: level.describe("1 nada, 5 muy alto"),
+      cuerpo: level.describe("1 muy mal, 5 muy bien"), horasDeSueno: z.number().min(0).max(24).optional().describe("Horas dormidas anoche"),
+      nota: z.string().max(wellbeingLimits.note).optional(),
+    },
+    annotations: write,
+  }, tool(async (args: { animo?: number; energia?: number; estres?: number; cuerpo?: number; horasDeSueno?: number; nota?: string }) => {
+    const now = Date.now();
+    let current = await request(env, "GET");
+    const registered = Object.values(args).some((value) => value !== undefined && value !== "");
+    if (registered) {
+      const fields: CheckinFields = {
+        mood: args.animo ?? null, energy: args.energia ?? null, stress: args.estres ?? null, body: args.cuerpo ?? null,
+        sleep: args.horasDeSueno ?? null, note: args.nota ?? "",
+      };
+      const settings: WorkspaceSettings = {
+        clientTargets: {}, changedAt: 0, ...current.settings,
+        wellbeing: putRecord(current.settings?.wellbeing, "checkins", newCheckin("chat", fields, now)),
+      };
+      current = await request(env, "PATCH", { changes: [], settings });
+    }
+    const wellbeing = current.settings?.wellbeing;
+    const checkins = live(wellbeing, "checkins");
+    const balance = pointsBalance(current.tasks, wellbeing, wellbeingPoints(current.tasks, checkins, now));
+    return {
+      ...(registered ? { guardado: true } : {}),
+      ...wellbeingPayload(current.tasks, wellbeing, now, systemFindings(current.tasks, now, checkins)),
+      puntos: { disponibles: balance.available, porTareas: balance.fromTasks, porBienestar: balance.fromWellbeing, canjeados: balance.spent },
+    };
   }));
 
   server.registerTool("pulso_productividad", {
