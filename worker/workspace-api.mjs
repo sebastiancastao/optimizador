@@ -1,3 +1,4 @@
+import { layoutFrom, mergeLayout } from "./layout-data.mjs";
 import { mergeWellbeing, wellbeingFrom } from "./wellbeing-data.mjs";
 
 const bodyLimit = 2_000_000;
@@ -56,6 +57,17 @@ function qualityFrom(value) {
   return { of: value.of, kind: value.kind };
 }
 
+// Must match bottleneckCauses and the limits in app/tasks.ts.
+const bottleneckCauses = new Set(["waiting", "info", "scope", "rework", "tool", "estimate", "interruptions", "energy", "skill", "other"]);
+
+// Same rule as quality: undefined keeps what was stored, null clears it.
+function bottleneckFrom(value) {
+  if (value === undefined || value === null) return value;
+  if ((value.cause !== null && !bottleneckCauses.has(value.cause)) || typeof value.note !== "string" || value.note.length > 500 ||
+      (value.lost !== null && (!Number.isInteger(value.lost) || value.lost < 1 || value.lost > 10080))) return false;
+  return { cause: value.cause, note: value.note, lost: value.lost };
+}
+
 function taskFrom(input, id) {
   if (!input || input.id !== id || typeof input.title !== "string" ||
       !input.title.trim() || input.title.length > 100 || !allowedCategories.has(input.category) ||
@@ -80,11 +92,13 @@ function taskFrom(input, id) {
   if (statusLog === null) return null;
   const quality = qualityFrom(input.quality);
   if (quality === false || quality?.of === id) return null;
+  const bottleneck = bottleneckFrom(input.bottleneck);
+  if (bottleneck === false) return null;
 
   return {
     id, title: input.title, client, description: input.description, category: input.category,
     goal: input.goal, effort: input.effort, recurring: input.recurring,
-    execution, plannedStart, subtasks, statusLog, quality, reward,
+    execution, plannedStart, subtasks, statusLog, quality, reward, bottleneck,
     createdAt: input.createdAt, startedAt: input.startedAt, finishedAt: input.finishedAt,
     runningSince: input.runningSince, sessions: input.sessions.map(({ start, end }) => ({ start, end })),
   };
@@ -122,9 +136,11 @@ function settingsFrom(input) {
   const context = contextFrom(input.context);
   const dayOrders = dayOrdersFrom(input.dayOrders);
   const wellbeing = wellbeingFrom(input.wellbeing);
+  const taskLayout = layoutFrom(input.taskLayout);
   return {
     clientTargets: Object.fromEntries(entries.slice(0, 200)), clients: clientsFrom(input.clients), ...(context ? { context } : {}),
-    ...(dayOrders ? { dayOrders } : {}), ...(wellbeing ? { wellbeing } : {}), changedAt: input.changedAt,
+    ...(dayOrders ? { dayOrders } : {}), ...(wellbeing ? { wellbeing } : {}),
+    ...(taskLayout ? { taskLayout } : {}), changedAt: input.changedAt,
   };
 }
 
@@ -170,12 +186,14 @@ function mergeSettings(current, incoming) {
   }
   const dayOrders = limitDayOrders(Object.entries(orders));
   const wellbeing = mergeWellbeing(current.wellbeing, incoming.wellbeing);
+  const taskLayout = mergeLayout(current.taskLayout, incoming.taskLayout);
   return {
     clientTargets: newer ? incoming.clientTargets : current.clientTargets,
     clients: Object.fromEntries(limitClients(Object.entries(clients))),
     ...(context ? { context } : {}),
     ...(dayOrders ? { dayOrders } : {}),
     ...(wellbeing ? { wellbeing } : {}),
+    ...(taskLayout ? { taskLayout } : {}),
     changedAt: Math.max(current.changedAt, incoming.changedAt),
   };
 }
@@ -221,7 +239,9 @@ function merge(records, changes) {
       const client = task.client === undefined ? previous?.task?.client ?? null : task.client;
       const quality = task.quality === undefined ? previous?.task?.quality ?? null : task.quality;
       const reward = task.reward ?? previous?.task?.reward ?? "auto";
-      next[id] = { changedAt, task: { ...task, client, execution, plannedStart, subtasks, quality, reward, ...(statusLog ? { statusLog } : {}) } };
+      // Only a finished task can be a bottleneck.
+      const bottleneck = task.finishedAt === null ? null : task.bottleneck === undefined ? previous?.task?.bottleneck ?? null : task.bottleneck;
+      next[id] = { changedAt, task: { ...task, client, execution, plannedStart, subtasks, quality, reward, bottleneck, ...(statusLog ? { statusLog } : {}) } };
     }
   }
 

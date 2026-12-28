@@ -1,5 +1,5 @@
 import {
-  categories, clientOf, clockTime, dayKey, elapsed, fromLocalTime, isAgentTask, personalIntervals, statusOf, statusLabels, type Task,
+  categories, clientOf, clockTime, dayKey, elapsed, fromLocalTime, isAgentTask, personalIntervals, bottleneckText, statusLabel, type Task,
 } from "./tasks";
 
 const minute = 60_000;
@@ -94,7 +94,8 @@ export function dayPayload(tasks: Task[], dayTasks: Task[], date: string, now: n
         cliente: clientOf(task),
         categoria: categories[task.category],
         quien: isAgentTask(task) ? "agente de IA" : "yo",
-        estado: statusLabels[statusOf(task)],
+        estado: statusLabel(task),
+        cuelloDeBotella: bottleneckText(task),
         horaMeta: time(task.goal),
         inicioPrevisto: time(task.plannedStart),
         terminada: time(task.finishedAt),

@@ -98,9 +98,9 @@ export type SystemIndex = { total: number | null; dimensions: Dimension[]; weake
 const MIN_DIMENSIONS = 3;
 /** Below this, a dimension is worth a suggestion. */
 const NEEDS_CARE = 65;
-const fromLevel = (level: number) => (level - 1) / 4 * 100;
+export const fromLevel = (level: number) => (level - 1) / 4 * 100;
 
-function sleepScore(hours: number) {
+export function sleepScore(hours: number) {
   return clamp(hours < 7 ? 100 - (7 - hours) * 25 : hours > 9 ? 100 - (hours - 9) * 15 : 100);
 }
 
@@ -119,6 +119,9 @@ function stretches(tasks: Task[], date: string, now: number): Session[] {
 }
 
 const isHabit = (task: Task) => habitOf(task) !== null || task.category === "personal";
+/** Minutes of work in a day, without habits; time on two tasks at once counts once. */
+export const workMinutes = (tasks: Task[], date: string, now: number) =>
+  stretches(tasks.filter((task) => !isHabit(task)), date, now).reduce((sum, { start, end }) => sum + (end - start) / minute, 0);
 const activeOn = (task: Task, date: string, now: number) => {
   const start = fromLocalTime(date);
   return (task.finishedAt !== null && task.finishedAt >= start && task.finishedAt < start + DAY) ||

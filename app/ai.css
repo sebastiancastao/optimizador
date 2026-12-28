@@ -162,7 +162,7 @@
   .ai-panel-heading > div { flex-basis: 190px; }
   .ai-panel-heading .button { margin-left: auto; }
   .action-list { padding-inline: 10px; }
-  .action-list li { grid-template-columns: minmax(0, 1fr) 80px; }
+  .action-list li { grid-template-columns: minmax(0, 1fr) auto; }
   .action-list .balance-track { display: none; }
   .repeated-members li { grid-template-columns: minmax(0, 1fr) auto; }
   .repeated-members small { grid-column: 1 / -1; text-align: left; }

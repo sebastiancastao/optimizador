@@ -102,6 +102,14 @@ test("creates, times and finishes a task, and records a past habit, through the 
   assert.equal(stored.sessions.length, 1);
   assert.deepEqual(stored.statusLog!.map(({ status }) => status), ["pending", "running", "done"]);
 
+  const stuck = await call("pulso_actualizar_tarea", { id, estado: "cuello_de_botella", motivoCuello: "waiting", minutosPerdidos: 40 });
+  assert.equal(stuck.data.tarea.estado, "Cuello de botella", stuck.text);
+  assert.equal(stuck.data.tarea.cuelloDeBotella.motivo, "Esperaba a otra persona");
+  assert.equal((await call("pulso_buscar_tareas", { estado: "cuello_de_botella" })).data.total, 1);
+  assert.equal((await call("pulso_buscar_tareas", { estado: "terminada" })).data.total, 1);
+  assert.equal((await call("pulso_productividad", { periodo: "hoy" })).data.cuellosDeBotella.minutosPerdidosReportados, 40);
+  assert.equal((await call("pulso_actualizar_tarea", { id, estado: "terminada" })).data.tarea.estado, "Terminada");
+
   const yesterday = dayKey(Date.now() - 86_400_000);
   const habit = await call("pulso_registrar_actividad", { titulo: "Gimnasio", categoria: "personal", inicio: yesterday + " 06:30", minutos: 60 });
   assert.equal(habit.error, false, habit.text);

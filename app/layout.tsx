@@ -11,6 +11,8 @@ import "./ai.css";
 import "./patterns.css";
 import "./agent-parallel.css";
 import "./wellbeing.css";
+import "./system-view.css";
+import "./bottlenecks.css";
 
 export const metadata: Metadata = {
   title: "Pulso · Productividad personal",

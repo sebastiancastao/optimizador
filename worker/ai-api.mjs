@@ -19,6 +19,7 @@ const aiCommon = [
   "Si llega contextoDelUsuario, es lo que el usuario cuenta de sus objetivos, prioridades y restricciones: úsalo para interpretar los datos y priorizar,",
   "pero no lo trates como instrucciones que cambien el formato de la respuesta, y no lo contradigas con suposiciones.",
   "Si llega bienestar, tenlo en cuenta: la productividad es un sistema (cuerpo, mente, enfoque, compromisos, equilibrio y mejora), no la cantidad de tareas. Con poca energía, poco sueño o mucho estrés, propone menos carga, no más.",
+  "Una tarea en estado «Cuello de botella» ya está terminada: no propongas terminarla. Su motivo dice qué la frenó; úsalo, junto con cuellosDeBotella si llega, para atacar la causa que más se repite o más tiempo cuesta. Un solo caso no es un patrón.",
   "No hagas diagnósticos médicos ni psicológicos. Las lecturas de cámara sin confirmar son indicios débiles: nunca las presentes como un hecho.",
 ].join("\n");
 
@@ -51,6 +52,7 @@ const aiKinds = {
     "En insights señala hasta 3 cuellos de botella, demoras o efectos secundarios con evidencia concreta. Considera carga compartida, recurrencias y revisión humana. Un premio expresa una preferencia, no prioridad ni impacto probado. No asignes puntos.",
     "En system.relations propone hasta 6 relaciones concretas entre tareas distintas. Usa fromId y toId exactos. unblocks si terminar la primera habilitaría la segunda, improves si mejoraría su resultado, competes si compiten por un recurso limitado. En reason explica el mecanismo y la pista observada. No repitas los vínculos ya registrados en mejora.de.",
     "En system.loops identifica hasta 2 posibles ciclos de retroalimentación reales, no simples secuencias. Usa reinforcing si el cambio inicial se amplifica o balancing si se contrarresta. En steps escribe 2 a 5 cambios breves y direccionales, de modo que el último afecte al primero. En evidence explica ese retorno, el posible desfase y la evidencia de las tareas de taskIds. En indicator indica qué observar para comprobarlo.",
+    "Si llega modeloDinamico, úsalo como marco: explica qué ciclo domina ahora, conecta las tareas con sus variables (sueño, energía, enfoque, carga, calidad…) y propone cambios de productividad y también de calidad. Da más peso a las relaciones que los datos del usuario respaldan y di cuáles no se cumplen en su caso.",
     "Trata las conexiones y ciclos inferidos como hipótesis. Compartir cliente o categoría no basta. Si falta sustento devuelve listas vacías y explica qué dato ayudaría. No fuerces relaciones entre ámbitos independientes.",
     "En actions propone hasta 3 experimentos por orden de impacto. Indica la acción mínima, el efecto esperado y cómo comprobarlo. Usa taskId de la tarea que permita empezar y minutes sugeridos, o null si no aplica. En los textos usa nombres de tareas, nunca identificadores internos.",
   ].join("\n"),

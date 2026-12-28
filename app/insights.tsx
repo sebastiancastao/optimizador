@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, CalendarRange, Check, Clock3, Gauge, Minus, Play, S
 import { type FormEvent, useState } from "react";
 import { ClientDot } from "./client-ui";
 import { BALANCE_TOLERANCE, type ClientBalance, clientBalance, type Productivity } from "./productivity";
-import { type ClientTargets, durationLabel, statusLabels, statusOf, type Task } from "./tasks";
+import { type ClientTargets, durationLabel, statusLabel, statusOf, type Task } from "./tasks";
 
 const minutes = (value: number) => durationLabel(Math.round(value));
 const percent = (share: number) => Math.round(share * 100) + " %";
@@ -176,7 +176,7 @@ export function ClientBalanceCard({ tasks, data, targets, saveTargets, edit, sta
                 <strong>Dedica unas {minutes(focus.missing)} a {focus.name} para equilibrar.</strong>
                 <span>{focus.nextTask ? "Siguiente tarea: " : "No tiene tareas abiertas a tu cargo."}
                   {focus.nextTask && <button className="link-button" onClick={() => edit(focus.nextTask!.id)}>{focus.nextTask.title}</button>}
-                  {focus.nextTask && " · " + statusLabels[statusOf(focus.nextTask)]}
+                  {focus.nextTask && " · " + statusLabel(focus.nextTask)}
                 </span>
               </div>
               {focus.nextTask && statusOf(focus.nextTask) !== "running" &&

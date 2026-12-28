@@ -1,5 +1,6 @@
 import { type Wellbeing, wellbeingFrom } from "./checkins";
 import { type ClientRegistry, registryFrom } from "./clients";
+import { layoutFrom, type TaskLayout } from "./task-layout";
 
 export const TIME_ZONE = "America/Bogota";
 export const STORAGE_KEY = "pulso.workspace.v1";
@@ -46,8 +47,30 @@ export type Task = {
   quality?: QualityLink | null;
   /** Older tasks use the automatic rule. An explicit "auto" clears a previous override on sync. */
   reward?: RewardMode;
+  /** Set on a finished task that held up the work. null or missing: finished as usual. */
+  bottleneck?: BottleneckReport | null;
   example?: true;
 };
+
+export const bottleneckCauses = {
+  waiting: "Esperaba a otra persona",
+  info: "Faltaba información",
+  scope: "El alcance no estaba claro o cambió",
+  rework: "Hubo que corregir o rehacer",
+  tool: "Falló una herramienta o un acceso",
+  estimate: "Era más grande de lo previsto",
+  interruptions: "Interrupciones o cambios de tarea",
+  energy: "Cansancio o poca energía",
+  skill: "No sabía cómo hacerlo",
+  other: "Otro motivo",
+} as const;
+export type BottleneckCause = keyof typeof bottleneckCauses;
+/** cause: null until the user reports it. lost: minutes the user says it cost. */
+export type BottleneckReport = { cause: BottleneckCause | null; note: string; lost: number | null };
+export const emptyReport: BottleneckReport = { cause: null, note: "", lost: null };
+/** Must match worker/workspace-api.mjs. */
+export const BOTTLENECK_NOTE_LIMIT = 500;
+export const BOTTLENECK_LOST_LIMIT = 10080;
 
 export const qualityKinds = {
   review: "Revisión",
@@ -75,10 +98,10 @@ export const DAY_ORDER_DAYS = 31;
 export const DAY_ORDER_TASKS = 100;
 const dayKeyPattern = /^\d{4}-\d{2}-\d{2}$/;
 const orderIdPattern = /^[A-Za-z0-9-]{1,64}$/;
-/** clients: the saved clients and their colors; see clients.ts. dayOrders: by day (YYYY-MM-DD). wellbeing: see checkins.ts. */
+/** clients: the saved clients and their colors; see clients.ts. dayOrders: by day (YYYY-MM-DD). wellbeing: see checkins.ts. taskLayout: see task-layout.ts. */
 export type WorkspaceSettings = {
   clientTargets: ClientTargets; clients?: ClientRegistry; context?: AnalysisContext; dayOrders?: Record<string, DayOrderChoice>;
-  wellbeing?: Wellbeing; changedAt: number;
+  wellbeing?: Wellbeing; taskLayout?: TaskLayout; changedAt: number;
 };
 
 export function contextFrom(value: unknown): AnalysisContext | undefined {
@@ -105,17 +128,19 @@ export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState; set
 
 export function settingsFrom(value: unknown): WorkspaceSettings | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { clientTargets, changedAt, clients, context, dayOrders, wellbeing } = value as Partial<WorkspaceSettings>;
+  const { clientTargets, changedAt, clients, context, dayOrders, wellbeing, taskLayout } = value as Partial<WorkspaceSettings>;
   if (typeof changedAt !== "number" || !clientTargets || typeof clientTargets !== "object" || Array.isArray(clientTargets)) return undefined;
   const analysisContext = contextFrom(context);
   const orders = dayOrdersFrom(dayOrders);
   const states = wellbeingFrom(wellbeing);
+  const layout = layoutFrom(taskLayout);
   return {
     changedAt,
     clients: registryFrom(clients),
     ...(analysisContext ? { context: analysisContext } : {}),
     ...(orders ? { dayOrders: orders } : {}),
     ...(states ? { wellbeing: states } : {}),
+    ...(layout ? { taskLayout: layout } : {}),
     clientTargets: Object.fromEntries(Object.entries(clientTargets)
       .filter(([, weight]) => typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100)),
   };
@@ -259,6 +284,32 @@ export const statusLabels: Record<TaskStatus, string> = {
   done: "Terminada",
 };
 
+/** What the user sees and picks. A bottleneck is a finished task everywhere else, so statusOf says "done". */
+export type ShownStatus = TaskStatus | "bottleneck";
+export const shownStatusLabels: Record<ShownStatus, string> = { ...statusLabels, bottleneck: "Cuello de botella" };
+
+export function bottleneckOf(task: Task): BottleneckReport | null {
+  return task.finishedAt === null ? null : task.bottleneck ?? null;
+}
+
+export function shownStatus(task: Task): ShownStatus {
+  return bottleneckOf(task) ? "bottleneck" : statusOf(task);
+}
+
+/** The report in words, for the analyses with AI and for Claude. */
+export function bottleneckText(task: Task) {
+  const report = bottleneckOf(task);
+  return report && { motivo: report.cause && bottleneckCauses[report.cause], quePaso: report.note || null, minutosPerdidos: report.lost };
+}
+
+export const statusLabel = (task: Task) => shownStatusLabels[shownStatus(task)];
+
+/** Changes when the status or the reported cause does, to know when an analysis is out of date. */
+export function statusKey(task: Task) {
+  const report = bottleneckOf(task);
+  return shownStatus(task) + (report?.cause ? ":" + report.cause : "");
+}
+
 const newId = () => globalThis.crypto?.randomUUID?.() ?? Date.now() + "-" + Math.random().toString(36).slice(2);
 
 export function newSubtask(title: string): Subtask {
@@ -382,12 +433,21 @@ export function timeAfter(task: Task, finishedAt: number) {
 // Moves a task to any status, including reopening a finished one. Logged time is always kept.
 export function setTaskStatus(tasks: Task[], id: string, status: TaskStatus, now: number) {
   const selected = tasks.find((task) => task.id === id);
-  if (!selected || statusOf(selected) === status) return tasks;
-  const reopened = tasks.map((task) => task.id === id ? { ...closeSession(task, now), finishedAt: null } : task);
+  if (!selected) return tasks;
+  // From bottleneck to finished: only the report goes away.
+  if (status === "done" && bottleneckOf(selected)) return tasks.map((task) => task.id === id ? { ...task, bottleneck: null } : task);
+  if (statusOf(selected) === status) return tasks;
+  const reopened = tasks.map((task) => task.id === id ? { ...closeSession(task, now), finishedAt: null, ...(task.bottleneck ? { bottleneck: null } : {}) } : task);
   if (status === "running") return trackTask(reopened, id, "start", now);
   if (status === "done") return trackTask(reopened, id, "finish", now);
   return reopened.map((task) => task.id !== id ? task
     : { ...task, startedAt: status === "paused" ? task.startedAt ?? now : null });
+}
+
+/** Finishes the task, if it was not, and records it as a bottleneck. Its finish time and logged time do not change. */
+export function markBottleneck(tasks: Task[], id: string, report: BottleneckReport, now: number) {
+  const bottleneck = { cause: report.cause, note: report.note.trim().slice(0, BOTTLENECK_NOTE_LIMIT), lost: report.lost };
+  return trackTask(tasks, id, "finish", now).map((task) => task.id === id ? { ...task, bottleneck } : task);
 }
 
 export type AgentTemplate = {

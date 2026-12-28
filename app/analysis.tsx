@@ -6,6 +6,8 @@ import { ActionBreakdown, RepeatedActions } from "./action-analysis";
 import { actionsPayload, breakdown, repeatedActions, tasksInPeriod } from "./actions";
 import AIPanel from "./ai-panel";
 import AnalysisContextCard from "./analysis-context";
+import { BottleneckAnalysis } from "./bottleneck-ui";
+import { bottlenecksPayload, bottleneckStats } from "./bottlenecks";
 import { TaskSubtitle } from "./client-ui";
 import { ClientBalanceCard, HourChart, ProductivityMetrics, WeekdayChart } from "./insights";
 import type { Findings } from "./patterns";
@@ -13,8 +15,8 @@ import { type Period, productivity } from "./productivity";
 import { Rewards } from "./reward-ui";
 import SystemInsights from "./system-insights";
 import {
-  dayKey, durationLabel, fromLocalTime, goalLabel, type StatusChange, statusHistory, statusLabels, statusOf, type Task,
-  type ClientTargets,
+  dayKey, durationLabel, fromLocalTime, goalLabel, type StatusChange, shownStatus, statusHistory, statusKey, statusLabel, statusLabels, type Task,
+  type ClientTargets, type TaskFields,
 } from "./tasks";
 
 const minute = 60_000;
@@ -79,13 +81,14 @@ const average = (values: number[]) => values.length ? Math.round(values.reduce((
 const niceSteps = [5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 10080, 20160, 43200];
 const niceScale = (value: number) => niceSteps.find((step) => step >= value) ?? Math.ceil(value / 43200) * 43200;
 
-export default function Analysis({ tasks, now, edit, start, clientTargets, saveClientTargets, findings, context, saveContext }: {
+export default function Analysis({ tasks, now, edit, start, clientTargets, saveClientTargets, findings, context, saveContext, reportBottleneck, add }: {
   tasks: Task[]; now: number; edit: (id: string) => void; start: (id: string) => void;
   clientTargets: ClientTargets; saveClientTargets: (targets: ClientTargets) => void;
   /** The user's context for the analyses. */
   context: string; saveContext: (text: string) => void;
   /** Habits, routines and day patterns, computed by the workspace. */
   findings: Findings;
+  reportBottleneck: (id: string) => void; add: (fields: TaskFields) => void;
 }) {
   const [range, setRange] = useState<Range>("week");
   const rows = analysisRows(tasks, now, range);
@@ -104,7 +107,7 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
   const repeated = repeatedActions(periodTasks, period, now);
   const rangeLabel = ranges.find(({ id }) => id === range)!.label;
   const periodLabel = range === "today" ? "hoy" : range === "all" ? "todo el historial" : "últimos " + rangeLabel;
-  const signature = range + JSON.stringify(periodTasks.map((task) => [task.id, task.title, statusOf(task), task.goal, task.effort, task.client, task.recurring]));
+  const signature = range + JSON.stringify(periodTasks.map((task) => [task.id, task.title, statusKey(task), task.goal, task.effort, task.client, task.recurring]));
 
   const statistics = [
     { icon: Target, tone: "indigo", name: "Terminadas a tiempo", value: finished.length ? Math.round(onTime.length / finished.length * 100) + "%" : "—", detail: onTime.length + " de " + finished.length + " terminadas con meta" },
@@ -133,14 +136,17 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
         <HourChart data={insight} />
       </div>
 
+      <h2 className="analysis-section-title">Cuellos de botella</h2>
+      <BottleneckAnalysis tasks={tasks} period={period} report={reportBottleneck} add={add} />
+
       <h2 className="analysis-section-title">Clientes</h2>
       <ClientBalanceCard tasks={tasks} data={insight} targets={clientTargets} saveTargets={saveClientTargets} edit={edit} start={start} />
 
       <h2 className="analysis-section-title">Acciones</h2>
       <AIPanel kind="actions" cacheKey={"actions:" + range} title="Análisis de acciones con IA"
         description={"ChatGPT revisa tus tipos de acción y acciones repetidas (" + rangeLabel.toLocaleLowerCase("es") + ") y te dice qué automatizar, agrupar o reprogramar."}
-        build={() => actionsPayload(periodLabel, insight, byType, byCategory, repeated,
-          { finished: finished.length, onTime: onTime.length, overdue })}
+        build={() => ({ ...actionsPayload(periodLabel, insight, byType, byCategory, repeated,
+          { finished: finished.length, onTime: onTime.length, overdue }), cuellosDeBotella: bottlenecksPayload(bottleneckStats(tasks, period)) })}
         signature={signature} tasks={tasks} now={now} open={edit} minutesLabel="Ahorro por semana"
         empty={periodTasks.length ? undefined : "No hay tareas en este periodo para analizar."} />
       <ActionBreakdown byType={byType} byCategory={byCategory} />
@@ -249,7 +255,7 @@ function AnalysisTable({ rows, now, edit }: { rows: AnalysisRow[]; now: number; 
               <td><button className="task-title" onClick={() => edit(row.task.id)}><span className="task-title-text"><strong>{row.task.title}</strong><TaskSubtitle task={row.task} /></span></button></td>
               <td className="table-goal"><span><Clock3 size={14} aria-hidden="true" />{goalLabel(row.goal, now)}</span></td>
               <td className="analysis-last">
-                <span className={"task-status " + last.status}><i />{statusLabels[last.status]}</span>
+                <span className={"task-status " + shownStatus(row.task)}><i />{statusLabel(row.task)}</span>
                 <small>{goalLabel(last.at, now)} · {relativeToGoal(Math.round((last.at - row.goal) / minute))}</small>
               </td>
               <td><span className={"outcome " + row.outcome}>{outcomeLabels[row.outcome]}</span><small className="outcome-detail">{resultLabel(row)}</small></td>

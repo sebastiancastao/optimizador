@@ -3,7 +3,7 @@
 import { Bot, ChartNoAxesGantt, Clock3, Flag, Pause, Play, Square, UserRound } from "lucide-react";
 import { useState } from "react";
 import { buildTimeline, timelineDay, type TimelineEntry } from "./parallel";
-import { clockTime, dayKey, elapsed, isAgentTask, type Session, statusLabels, statusOf, type Task, timerLabel } from "./tasks";
+import { clockTime, dayKey, elapsed, isAgentTask, type Session, statusLabel, type Task, timerLabel } from "./tasks";
 
 type Track = (id: string, action: "start" | "pause" | "finish") => void;
 type Timeline = ReturnType<typeof buildTimeline>;
@@ -119,7 +119,7 @@ export default function ParallelTimeline({ tasks, now, compact = false, date: fi
 function TaskLabel({ task, edit, compact, now }: { task: Task; edit: (id: string) => void; compact: boolean; now?: number }) {
   const agent = isAgentTask(task);
   const Icon = agent ? Bot : UserRound;
-  const status = statusLabels[statusOf(task)];
+  const status = statusLabel(task);
   return (
     <button className="parallel-task" onClick={() => edit(task.id)} title={"Editar " + task.title}>
       <span className="parallel-task-icon"><Icon size={compact ? 14 : 16} /></span>

@@ -5,7 +5,7 @@ import AIPanel from "./ai-panel";
 import { ClientDot } from "./client-ui";
 import { DAY, dayPayload, dayWord, focusOnDay, longDay, shiftDay, tasksForDay } from "./day";
 import { weekdayOf } from "./productivity";
-import { clientOf, clockTime, dayKey, durationLabel, fromLocalTime, goalLabel, isAgentTask, statusLabels, statusOf, type Task } from "./tasks";
+import { clientOf, clockTime, dayKey, durationLabel, fromLocalTime, goalLabel, isAgentTask, statusKey, statusLabel, statusOf, type Task } from "./tasks";
 
 export type DayScope = "day" | "all";
 const minute = 60_000;
@@ -76,7 +76,7 @@ export function DayOverview({ tasks, dayTasks, date, now, edit }: {
   const overdue = open.filter((task) => task.goal !== null && task.goal < limit);
   const upcoming = open.filter((task) => task.goal !== null).sort((a, b) => a.goal! - b.goal!).slice(0, 5);
   const word = dayWord(date, now);
-  const signature = JSON.stringify(dayTasks.map((task) => [task.id, task.title, statusOf(task), task.goal, task.plannedStart, task.effort, task.client]));
+  const signature = JSON.stringify(dayTasks.map((task) => [task.id, task.title, statusKey(task), task.goal, task.plannedStart, task.effort, task.client]));
 
   return (
     <div className="day-overview">
@@ -108,7 +108,7 @@ export function DayOverview({ tasks, dayTasks, date, now, edit }: {
                     <button onClick={() => edit(task.id)}>
                       <time className={late ? "late" : undefined}>{dayKey(task.goal!) === date ? clockTime(task.goal!) : goalLabel(task.goal!, now)}</time>
                       <span className="day-goal-title">{client && <ClientDot name={client} />}{task.title}</span>
-                      <small className={late ? "late" : undefined}>{late ? <><AlertTriangle size={11} aria-hidden="true" />Vencida</> : statusLabels[statusOf(task)]}</small>
+                      <small className={late ? "late" : undefined}>{late ? <><AlertTriangle size={11} aria-hidden="true" />Vencida</> : statusLabel(task)}</small>
                     </button>
                   </li>
                 );

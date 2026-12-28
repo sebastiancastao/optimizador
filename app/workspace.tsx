@@ -1,11 +1,12 @@
 "use client";
 
 import {
-  Activity, Bot, Building2, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ChevronUp, ClipboardList,
-  Clock3, Copy, FileText, Flag, Gift, HeartPulse, LayoutGrid, ListChecks, Lock, Mail, MoreHorizontal,
-  Pause, Pencil, Play, Plus, RotateCcw, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, X, Zap,
+  Activity, Bot, Building2, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
+  Clock3, Copy, FileText, Flag, Gift, HeartPulse, Layers, LayoutGrid, ListChecks, Lock, Mail, MoreHorizontal,
+  Pause, Pencil, Play, Plus, RotateCcw, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, Waypoints, X, Zap,
 } from "lucide-react";
-import { type FormEvent, Fragment, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { type DragEvent, type FormEvent, Fragment, type HTMLAttributes, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { BottleneckButton, BottleneckFields, BottleneckForm } from "./bottleneck-ui";
 import ActionRecommendations from "./action-recommendations";
 import { parallelPlan } from "./agent-parallel";
 import AgentParallelCard from "./agent-parallel-card";
@@ -39,11 +40,14 @@ import QualityPanel from "./quality-dialog";
 import { RewardBadge, RewardField, Rewards } from "./reward-ui";
 import { REWARD_POINTS, rewardReason } from "./rewards";
 import SystemInsights from "./system-insights";
+import SystemView from "./system-view";
+import { BlockForm, BlockRow, BlockSelect, MoveButtons, type Steps } from "./task-blocks";
+import { addBlock, arrange, blocksOf, blockWith, changeBlock, type DropPlace, type LayoutItem, layoutLimits, placeItem, type TaskBlock, ungroup } from "./task-layout";
 import {
-  agentPrompt, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientOf, clockTime, dayKey, durationLabel, elapsed,
-  type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, newSubtask, newTask, type Opportunity,
-  opportunitiesFor, qualityKinds, recordStatusChanges, type RewardMode, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
-  subtaskProgress, type Task, type TaskFields, type TaskStatus, taskMeta, tasksToPause, timeAfter, timerLabel, trackTask, type WorkspaceData, type WorkspaceSettings,
+  agentPrompt, bottleneckOf, type BottleneckReport, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientOf, clockTime, dayKey, durationLabel, elapsed,
+  emptyReport, type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, markBottleneck, newSubtask, newTask, type Opportunity,
+  opportunitiesFor, qualityKinds, recordStatusChanges, type RewardMode, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, type ShownStatus, shownStatus, shownStatusLabels, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
+  subtaskProgress, type Task, type TaskFields, taskMeta, tasksToPause, timeAfter, timerLabel, trackTask, type WorkspaceData, type WorkspaceSettings,
 } from "./tasks";
 import { pointsBalance, systemIndex, wellbeingPayload, wellbeingPoints } from "./wellbeing";
 import WellbeingView, { CheckinForm, pendingReading, SystemIndexCard } from "./wellbeing-view";
@@ -56,6 +60,7 @@ const localInput = (timestamp: number) => dayKey(timestamp) + "T" + clockTime(ti
 const navigation = [
   { id: "resumen", label: "Resumen", icon: LayoutGrid },
   { id: "tareas", label: "Mis tareas", icon: ListChecks },
+  { id: "sistema", label: "Mi sistema", icon: Waypoints },
   { id: "bienestar", label: "Bienestar", icon: HeartPulse },
   { id: "recompensas", label: "Recompensas", icon: Gift },
   { id: "clientes", label: "Clientes", icon: Building2 },
@@ -73,7 +78,8 @@ type Overlay =
   | { kind: "delete"; id: string }
   | { kind: "note" }
   | { kind: "client"; key?: string }
-  | { kind: "quality"; id: string };
+  | { kind: "quality"; id: string }
+  | { kind: "bottleneck"; id: string };
 type ToastAction = { label: string; run: () => void };
 type Notify = (message: string, action?: ToastAction) => void;
 const emptySettings: WorkspaceSettings = { clientTargets: {}, changedAt: 0 };
@@ -397,6 +403,16 @@ export default function Workspace() {
     if (ids === null) setToast("Volviste al orden sugerido.");
   }
 
+  /** Saves how "Mis tareas" is arranged. Only the list changes: the day's times follow saveDayOrder. */
+  function saveLayout(items: LayoutItem[], message?: string) {
+    const before = latestData().settings?.taskLayout?.items ?? [];
+    const write = (next: LayoutItem[]) => updateSettings((settings) => ({
+      ...settings, taskLayout: { items: next, changedAt: Math.max(Date.now(), (settings.taskLayout?.changedAt ?? 0) + 1) },
+    }));
+    write(items);
+    if (message) setToast(message, { label: "Deshacer", run: () => write(before) });
+  }
+
   /** Adds a suggested systemic task to the day as it is; it can be opened and changed right after. */
   function addSuggested(fields: TaskFields) {
     const timestamp = Date.now();
@@ -450,12 +466,35 @@ export default function Workspace() {
     if (message[0]) setToast(...message);
   }
 
-  function changeStatus(id: string, status: TaskStatus) {
+  /** Marks the task at once, so its time stops, and then asks why. */
+  function reportBottleneck(id: string) {
+    const timestamp = Date.now();
+    commit((tasks) => {
+      const task = tasks.find((item) => item.id === id);
+      return !task || bottleneckOf(task) ? tasks : markBottleneck(tasks, id, emptyReport, timestamp);
+    }, timestamp);
+    setNow(timestamp);
+    setOverlay({ kind: "bottleneck", id });
+  }
+
+  function saveReport(id: string, report: BottleneckReport) {
+    // Another tab may have reopened the task while the dialog was open.
+    commit((tasks) => tasks.some((task) => task.id === id && task.finishedAt !== null) ? markBottleneck(tasks, id, report, Date.now()) : tasks);
+    setOverlay(null);
+    setToast("Motivo guardado. Entra en tus análisis.", { label: "Ver análisis", run: () => { window.location.hash = "analisis"; } });
+  }
+
+  function changeStatus(id: string, status: ShownStatus) {
+    if (status === "bottleneck") return reportBottleneck(id);
     const timestamp = Date.now();
     let message: [string, ToastAction?] = [""];
     commit((tasks) => {
       const task = tasks.find((item) => item.id === id);
-      if (!task || statusOf(task) === status) return tasks;
+      if (!task || shownStatus(task) === status) return tasks;
+      if (bottleneckOf(task) && status === "done") {
+        message = ["Ya no es un cuello de botella. Sigue terminada."];
+        return setTaskStatus(tasks, id, status, timestamp);
+      }
       message = status === "running" ? [startMessage(tasks, task)] : status === "done" ? finishedMessage(task, timestamp) : ["Estado: " + statusLabels[status] + "."];
       if (task.finishedAt !== null && rewardReason(task)) message[0] += " −" + REWARD_POINTS + " puntos.";
       return setTaskStatus(tasks, id, status, timestamp);
@@ -468,7 +507,7 @@ export default function Workspace() {
     commit((tasks) => tasks.map((task) => task.id === id ? { ...task, subtasks: change(task.subtasks ?? []) } : task));
   }
 
-  function saveTask(fields: TaskFields, id: string | undefined, action: SaveAction, status?: TaskStatus, finishedAt?: number) {
+  function saveTask(fields: TaskFields, id: string | undefined, action: SaveAction, status?: ShownStatus, finishedAt?: number, report?: BottleneckReport) {
     const timestamp = Date.now();
     const created = id ? null : newTask(fields, timestamp);
     const taskId = created?.id ?? id!;
@@ -477,7 +516,8 @@ export default function Workspace() {
     commit((tasks) => {
       let next = created ? [created, ...tasks] : tasks.map((task) => task.id === taskId ? { ...task, ...fields } : task);
       if (action !== "save") return trackTask(next, taskId, action, timestamp);
-      if (status) next = setTaskStatus(next, taskId, status, timestamp);
+      if (report) next = markBottleneck(next, taskId, report, timestamp);
+      else if (status && status !== "bottleneck") next = setTaskStatus(next, taskId, status, timestamp);
       if (finishedAt !== undefined) next = setFinishTime(next, taskId, finishedAt);
       // A running task handled by you pauses any other task you were timing (e.g. after reassigning it from an agent).
       const saved = next.find((task) => task.id === taskId);
@@ -486,11 +526,11 @@ export default function Workspace() {
     setNow(timestamp);
     setOverlay(null);
     if (created) setFilter("all");
-    const finished = action === "finish" || (status === "done" && before?.finishedAt === null);
+    const finished = action === "finish" || ((status === "done" || status === "bottleneck") && before?.finishedAt === null);
     if (finished && before) return setToast(...finishedMessage({ ...before, ...fields }, finishedAt ?? timestamp));
     if (before?.finishedAt != null) {
       const hadReward = Boolean(rewardReason(before));
-      const hasReward = (!status || status === "done") && Boolean(rewardReason({ ...before, ...fields }));
+      const hasReward = (!status || status === "done" || status === "bottleneck") && Boolean(rewardReason({ ...before, ...fields }));
       if (hadReward !== hasReward) return setToast("Cambios guardados. " + (hasReward ? "+" : "−") + REWARD_POINTS + " puntos.");
     }
     setToast(action === "start" ? "Tarea creada. Cronómetro en marcha." : action === "finish" ? "Tarea terminada a las " + clockTime(timestamp) + "." : id ? "Cambios guardados." : "Tarea añadida.");
@@ -542,18 +582,29 @@ export default function Workspace() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const suggestedOrder = useMemo(() => dayOrder(tasks, date, now, { findings, context: analysisContext, manual: manualOrder }),
     [tasks, date, findings, analysisContext, manualOrder, patternClock]);
-  // The day's list follows the same order, and moving a task there changes it too.
+  // The day's list in Resumen follows the same order, and moving a task there changes it too.
   const listOrder: ListOrder | undefined = date >= today ? {
     sequence: [...suggestedOrder.steps.map((step) => step.taskId), ...suggestedOrder.later.map((item) => item.taskId)],
     movable: [...suggestedOrder.steps.filter((step) => !step.fixed).map((step) => step.taskId), ...suggestedOrder.later.map((item) => item.taskId)],
     custom: suggestedOrder.custom,
     reorder: (ids) => saveDayOrder(date, ids),
   } : undefined;
+  // Mis tareas has its own order and blocks, only visual. Until the user arranges it, it reads in the day's order.
+  const savedLayout = data.settings?.taskLayout?.items ?? [];
+  const taskLayout: ListLayout | undefined = view === "tareas" ? {
+    items: arrange(savedLayout, inDefaultOrder(tasks, dayScope === "day" ? listOrder?.sequence : undefined)),
+    custom: savedLayout.some((item) => typeof item === "string"),
+    save: saveLayout,
+    // Renaming or folding a block must not fix the order of the other tasks.
+    change: (id, change) => saveLayout(changeBlock(savedLayout, id, change)),
+    reset: () => saveLayout(blocksOf(savedLayout), "Volviste al orden de Pulso. Tus bloques siguen ahí."),
+  } : undefined;
   const dayStart = fromLocalTime(date);
   const dayListTitle = dayHeading("Tareas", date, now);
   const editTask = overlay?.kind === "task" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const taskToDelete = overlay?.kind === "delete" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const agent = overlay?.kind === "agent" ? suggestions.find(({ task }) => task.id === overlay.id) : undefined;
+  const bottleneckTask = overlay?.kind === "bottleneck" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const qualityTask = overlay?.kind === "quality" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const registry = data.settings?.clients ?? {};
   const clients = allClients(tasks, registry);
@@ -570,13 +621,14 @@ export default function Workspace() {
       create={(draft) => setOverlay({ kind: "task", draft })} />
   );
   const taskListProps = {
-    now, filter, setFilter, edit: openTask, track, add: addTask, remove: confirmRemoval, changeStatus, updateSubtasks,
+    now, filter, setFilter, edit: openTask, track, add: addTask, remove: confirmRemoval, changeStatus, reportBottleneck, updateSubtasks,
     links, clients, clientFilter, setClientFilter, quickReview, openQuality,
   };
   const closeOverlay = () => setOverlay(null);
   const pageDescriptions = {
     resumen: "Organiza tu tiempo y descubre qué puedes delegar a la IA.",
     tareas: "Registra lo que haces y fija una hora meta para terminar.",
+    sistema: "Mira cómo se mueven entre sí tu cuerpo, tu mente, tu trabajo y tu calidad.",
     bienestar: "Tu cuerpo, tu mente y tu trabajo son un solo sistema. Mira cómo se afectan.",
     recompensas: "Cambia tus puntos por cosas que disfrutas.",
     clientes: "Distingue a tus clientes por color y revisa sus tareas en un solo lugar.",
@@ -672,10 +724,12 @@ export default function Workspace() {
               {agentCard}
               {recommendations}
               {dayScope === "day"
-                ? <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} dayOrder={listOrder} />
-                : <TaskList tasks={tasks} {...taskListProps} />}
+                ? <TaskList tasks={dayTasks} {...taskListProps} title={dayListTitle} emptyText={"No hay tareas para " + dayWord(date, now) + "."} layout={taskLayout} />
+                : <TaskList tasks={tasks} {...taskListProps} layout={taskLayout} />}
             </div>
           )}
+          {view === "sistema" && <SystemView tasks={tasks} checkins={checkins} memories={live(wellbeing, "memories")} findings={findings} context={analysisContext} now={now}
+            open={openTask} add={addSuggested} createQuality={createQualityTask} />}
           {view === "bienestar" && <WellbeingView tasks={tasks} wellbeing={wellbeing} index={index} now={now} companion={companion} open={openTask}
             saveCheckin={saveCheckin} forget={forget} />}
           {view === "recompensas" && <PrizesView wellbeing={wellbeing} balance={pointsBalance(tasks, wellbeing, bonus)} bonus={bonus} now={now}
@@ -690,7 +744,7 @@ export default function Workspace() {
           {view === "automatizacion" && <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} expanded />}
           {view === "analisis" && <Analysis tasks={tasks} now={now} edit={openTask} start={(id) => track(id, "start")}
             clientTargets={data.settings?.clientTargets ?? {}} saveClientTargets={saveClientTargets} findings={findings}
-            context={analysisContext} saveContext={saveContext} />}
+            context={analysisContext} saveContext={saveContext} reportBottleneck={reportBottleneck} add={addSuggested} />}
         </main>
       </div>
 
@@ -700,7 +754,7 @@ export default function Workspace() {
           defaultDate={!editTask && date !== today && (view === "resumen" || (view === "tareas" && dayScope === "day")) ? date : undefined}
           improves={editTask?.quality ? tasks.find(({ id }) => id === editTask.quality!.of) : undefined}
           openTask={openTask} openQuality={editTask && !editTask.quality ? () => openQuality(editTask.id) : undefined}
-          save={(fields, action, status, finishedAt) => saveTask(fields, editTask?.id, action, status, finishedAt)}
+          save={(fields, action, status, finishedAt, report) => saveTask(fields, editTask?.id, action, status, finishedAt, report)}
           remove={editTask ? () => removeTask(editTask.id) : undefined}
         />
       )}
@@ -712,6 +766,11 @@ export default function Workspace() {
       {qualityTask && (
         <Dialog title="Mejorar la calidad" close={closeOverlay}>
           <QualityPanel task={qualityTask} now={now} links={links} create={(option) => createQualityTask(qualityTask, option)} open={openTask} />
+        </Dialog>
+      )}
+      {bottleneckTask && (
+        <Dialog title="Cuello de botella" close={closeOverlay}>
+          <BottleneckForm key={bottleneckTask.id} task={bottleneckTask} save={(report) => saveReport(bottleneckTask.id, report)} close={closeOverlay} />
         </Dialog>
       )}
       {taskToDelete && (
@@ -870,11 +929,31 @@ function FocusCard({ task, nextTask, now, track, edit, add }: {
  */
 type ListOrder = { sequence: string[]; movable: string[]; custom: boolean; reorder: (ids: string[] | null) => void };
 
-function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, remove, changeStatus, updateSubtasks,
-  links, clients, clientFilter, setClientFilter, quickReview, openQuality, fixedClient = false, title, emptyText, dayOrder: ordering }: {
+/**
+ * The arrangement of "Mis tareas", brought up to date with the tasks. custom: the user moved something, so it can go back.
+ * It holds every open task, not only those shown, so moving one keeps the rest in place.
+ */
+type ListLayout = {
+  items: LayoutItem[]; custom: boolean; save: (items: LayoutItem[], message?: string) => void;
+  change: (id: string, change: Partial<Pick<TaskBlock, "name" | "collapsed">>) => void; reset: () => void;
+};
+
+const statusRank = { running: 0, paused: 1, pending: 2, done: 3 };
+/** Open tasks come by their goal (or planned start), so the list reads as the agenda. */
+const due = (task: Task) => task.goal ?? task.plannedStart ?? Infinity;
+
+/** Tasks in the day's order when there is one (what already runs outside it goes first), then by status and time. */
+function inDefaultOrder(tasks: Task[], sequence: string[] = []) {
+  const place = new Map(sequence.map((id, index) => [id, index]));
+  const rank = (task: Task) => place.get(task.id) ?? (task.runningSince !== null ? -1 : sequence.length);
+  return [...tasks].sort((a, b) => rank(a) - rank(b) || statusRank[statusOf(a)] - statusRank[statusOf(b)] || Math.sign(due(a) - due(b) || 0));
+}
+
+function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, remove, changeStatus, reportBottleneck, updateSubtasks,
+  links, clients, clientFilter, setClientFilter, quickReview, openQuality, fixedClient = false, title, emptyText, dayOrder: ordering, layout }: {
   tasks: Task[]; now: number; filter: Filter; setFilter: (filter: Filter) => void;
   edit: (id: string) => void; track: Track; add: () => void; remove: (id: string) => void;
-  changeStatus: (id: string, status: TaskStatus) => void;
+  changeStatus: (id: string, status: ShownStatus) => void; reportBottleneck: (id: string) => void;
   updateSubtasks: (id: string, change: (subtasks: Subtask[]) => Subtask[]) => void;
   links: QualityLinks; clients: { key: string; name: string }[]; clientFilter: ClientFilter; setClientFilter: (filter: ClientFilter) => void;
   quickReview: (id: string) => void; openQuality: (id: string) => void;
@@ -886,6 +965,8 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
   emptyText?: string;
   /** For the list of one day: open tasks come in the day's order and can be moved. */
   dayOrder?: ListOrder;
+  /** For Mis tareas: the user's own visual order, with blocks. */
+  layout?: ListLayout;
 }) {
   const registry = useContext(ClientsContext);
   const tasks = allTasks.filter((task) => matchesClient(task, clientFilter));
@@ -897,25 +978,91 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
     if (!next.delete(id)) next.add(id);
     return next;
   });
-  const order = { running: 0, paused: 1, pending: 2, done: 3 };
-  // Open tasks come by their goal (or planned start), so the list reads as the agenda; finished ones newest first.
-  const due = (task: Task) => task.goal ?? task.plannedStart ?? Infinity;
+  // Finished tasks go newest first.
   const filtered = tasks.filter((task) => filter === "all" || (filter === "done" ? task.finishedAt !== null : task.finishedAt === null));
   // With the day's order, open tasks read in it (tasks outside it, such as agents already working, go first); finished ones go last.
   const place = new Map(ordering?.sequence.map((id, index) => [id, index]));
   const visible = ordering && place.size
     ? filtered.sort((a, b) => Number(a.finishedAt !== null) - Number(b.finishedAt !== null) || (b.finishedAt ?? 0) - (a.finishedAt ?? 0) ||
-      (place.get(a.id) ?? -1) - (place.get(b.id) ?? -1) || order[statusOf(a)] - order[statusOf(b)])
-    : filtered.sort((a, b) => order[statusOf(a)] - order[statusOf(b)] || (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || Math.sign(due(a) - due(b) || 0));
+      (place.get(a.id) ?? -1) - (place.get(b.id) ?? -1) || statusRank[statusOf(a)] - statusRank[statusOf(b)])
+    : filtered.sort((a, b) => statusRank[statusOf(a)] - statusRank[statusOf(b)] || (b.finishedAt ?? 0) - (a.finishedAt ?? 0) || Math.sign(due(a) - due(b) || 0));
   // Moving goes past the neighbor that is shown, so a client filter moves a task among that client's tasks.
   const shownMovable = ordering ? visible.filter((task) => ordering.movable.includes(task.id)).map((task) => task.id) : [];
   const [dragging, setDragging] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const [drop, setDrop] = useState<{ id: string; place: DropPlace } | null>(null);
+  /** The tasks chosen for a new block, while it is being created. */
+  const [picked, setPicked] = useState<string[] | null>(null);
   const moveNext = (id: string, target: string | undefined) => {
     const ids = ordering && target ? moveInOrder(ordering.movable, id, target) : null;
     if (ids) ordering!.reorder(ids);
   };
-  const endDrag = () => { setDragging(null); setDropTarget(null); };
+  const endDrag = () => { setDragging(null); setDrop(null); };
+
+  // The finished tasks are a history: they are listed by date, without blocks.
+  const arranged = filter === "done" ? undefined : layout;
+  const blocks = layout ? blocksOf(layout.items) : [];
+  const moveTo = (id: string, target: string, where: DropPlace) => {
+    const items = arranged && placeItem(arranged.items, id, target, where);
+    if (items) arranged.save(items);
+  };
+  type Entry = { task: Task; parent?: TaskBlock; steps?: Steps } | { block: TaskBlock; tasks: Task[]; steps: Steps };
+  const entries: Entry[] = [];
+  if (arranged) {
+    const shown = new Map(visible.map((task) => [task.id, task]));
+    const shownIn = (block: TaskBlock) => block.taskIds.filter((id) => shown.has(id));
+    // Empty blocks stay in sight to be filled, except while looking at one client.
+    const top = arranged.items.filter((item) => typeof item === "string" ? shown.has(item) : !clientFilter || shownIn(item).length > 0);
+    const ids = top.map((item) => typeof item === "string" ? item : item.id);
+    top.forEach((item, index) => {
+      const id = ids[index];
+      const steps: Steps = {
+        up: index > 0 ? () => moveTo(id, ids[index - 1], "before") : undefined,
+        down: index < ids.length - 1 ? () => moveTo(id, ids[index + 1], "after") : undefined,
+      };
+      if (typeof item === "string") return entries.push({ task: shown.get(item)!, steps });
+      const members = new Set(item.taskIds);
+      entries.push({ block: item, tasks: tasks.filter((task) => members.has(task.id)), steps });
+      if (item.collapsed) return;
+      const inside = shownIn(item);
+      inside.forEach((taskId, position) => entries.push({
+        task: shown.get(taskId)!, parent: item,
+        // Past its first or last task, a task leaves the block.
+        steps: {
+          up: () => position > 0 ? moveTo(taskId, inside[position - 1], "before") : moveTo(taskId, item.id, "before"),
+          down: () => position < inside.length - 1 ? moveTo(taskId, inside[position + 1], "after") : moveTo(taskId, item.id, "after"),
+        },
+      }));
+    });
+    entries.push(...visible.filter((task) => task.finishedAt !== null && !blockWith(arranged.items, task.id)).map((task) => ({ task })));
+  } else entries.push(...visible.map((task) => ({ task })));
+
+  /** Where a drop would land: by the half of the row under the pointer; the heading of a block takes tasks in. */
+  function dropPlace(event: DragEvent<HTMLTableRowElement>, block: boolean): DropPlace {
+    if (!arranged) return "before";
+    const { top, height } = event.currentTarget.getBoundingClientRect();
+    const position = (event.clientY - top) / height;
+    if (block && !blocks.some(({ id }) => id === dragging)) return position < .3 ? "before" : "into";
+    return position < .5 ? "before" : "after";
+  }
+  const dragProps = (id: string, block = false): HTMLAttributes<HTMLTableRowElement> => ({
+    onDragStart: (event) => { setDragging(id); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", id); },
+    onDragOver: (event) => {
+      if (!dragging) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      const where = dropPlace(event, block);
+      if (drop?.id !== id || drop.place !== where) setDrop({ id, place: where });
+    },
+    onDrop: (event) => {
+      event.preventDefault();
+      if (dragging && arranged) moveTo(dragging, id, dropPlace(event, block));
+      else if (dragging) moveNext(dragging, id);
+      endDrag();
+    },
+    onDragEnd: endDrag,
+  });
+  const dragClass = (id: string) => dragging === id ? "dragging" : drop?.id === id ? (arranged ? "drop-" + drop.place : "drop-target") : "";
+  const pick = (id: string) => setPicked((current) => current && (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
   const options = [
     { id: "all", label: "Todas" }, { id: "open", label: "Pendientes" }, { id: "done", label: "Terminadas" },
   ] as const;
@@ -923,8 +1070,21 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
     <section className="task-card card" aria-labelledby="task-heading">
       <div className="task-card-heading">
         <h2 id="task-heading">{fixedClient && filterName ? "Tareas · " + filterName : title ?? "Mis tareas"}</h2>
-        <button className="icon-button task-add" onClick={add} title="Añadir tarea" aria-label="Añadir tarea"><Plus size={20} /></button>
+        <div className="task-card-actions">
+          {arranged && !picked && <button className="button secondary block-new" onClick={() => setPicked([])} disabled={blocks.length >= layoutLimits.blocks}><Layers size={15} />Nuevo bloque</button>}
+          <button className="icon-button task-add" onClick={add} title="Añadir tarea" aria-label="Añadir tarea"><Plus size={20} /></button>
+        </div>
       </div>
+      {arranged && picked && <BlockForm count={picked.length} cancel={() => setPicked(null)} create={(name) => {
+        arranged.save(addBlock(arranged.items, { id: newRecordId(), name }, picked), "Bloque «" + name + "» creado.");
+        setPicked(null);
+      }} />}
+      {arranged && entries.length > 1 && (
+        <p className="task-order-hint">
+          Arrastra tareas o bloques, o usa sus flechas. Es solo el orden de esta lista: no cambia las horas.
+          {arranged.custom && <button className="link-button" onClick={arranged.reset}><RotateCcw size={12} aria-hidden="true" />Volver al orden de Pulso</button>}
+        </p>
+      )}
       {ordering && filter !== "done" && shownMovable.length > 1 && (
         <p className="task-order-hint">
           {ordering.custom ? "En el orden que elegiste." : "En el orden sugerido por Pulso."} Arrastra una tarea o usa sus flechas para cambiarlo.
@@ -944,12 +1104,21 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
           {hasUnassigned && <button aria-pressed={clientFilter === NO_CLIENT} onClick={() => setClientFilter(clientFilter === NO_CLIENT ? "" : NO_CLIENT)}>Sin cliente</button>}
         </div>
       )}
-      {visible.length === 0 ? (
+      {entries.length === 0 ? (
         <div className="empty-list"><ListChecks size={25} /><p>{filter === "done" ? "Todavía no has terminado tareas" + (filterName ? " de este cliente." : ".") : filter === "open" ? "No tienes tareas pendientes" + (filterName ? " de este cliente." : ".") : filterName ? "Este cliente aún no tiene tareas." : emptyText ?? "Añade tu primera tarea para empezar."}</p>{filter !== "done" && <button className="button secondary" onClick={add}><Plus size={16} />Añadir tarea</button>}</div>
       ) : (
         <table className="task-table">
           <thead><tr><th scope="col">Tarea</th><th scope="col">Hora meta</th><th scope="col">Estado</th><th scope="col"><span className="sr-only">Acciones</span></th></tr></thead>
-          <tbody>{visible.map((task) => {
+          <tbody>{entries.map((entry) => {
+            if ("block" in entry) {
+              const { block } = entry;
+              return (
+                <BlockRow key={block.id} block={block} tasks={entry.tasks} steps={entry.steps} className={dragClass(block.id)} drag={dragProps(block.id, true)}
+                  toggle={() => layout!.change(block.id, { collapsed: !block.collapsed })} rename={(name) => layout!.change(block.id, { name })}
+                  remove={() => layout!.save(ungroup(layout!.items, block.id), "Bloque deshecho. Sus tareas siguen en la lista.")} />
+              );
+            }
+            const { task, parent, steps } = entry;
             const Icon = categoryIcons[task.category];
             const status = statusOf(task);
             const overdue = task.goal !== null && (task.finishedAt ?? now) > task.goal;
@@ -959,26 +1128,21 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
             const client = clientOf(task);
             const quality = qualityState(task, links);
             const position = shownMovable.indexOf(task.id);
-            const movable = position >= 0;
-            const rowClass = [open ? "expanded" : "", client ? "has-client" : "", dragging === task.id ? "dragging" : "",
-              dropTarget === task.id && dragging !== task.id ? "drop-target" : ""].filter(Boolean).join(" ");
+            const movable = arranged ? steps !== undefined : position >= 0;
+            const rowClass = [open ? "expanded" : "", client ? "has-client" : "", parent ? "in-block" : "", movable ? dragClass(task.id) : ""].filter(Boolean).join(" ");
             return (
               <Fragment key={task.id}>
                 <tr className={rowClass} style={client ? clientStyle(clientInfo(client, registry).color) : undefined} draggable={movable}
-                  onDragStart={movable ? (event) => { setDragging(task.id); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", task.id); } : undefined}
-                  onDragOver={movable && dragging ? (event) => { event.preventDefault(); event.dataTransfer.dropEffect = "move"; setDropTarget(task.id); } : undefined}
-                  onDrop={movable ? (event) => { event.preventDefault(); if (dragging) moveNext(dragging, task.id); endDrag(); } : undefined}
-                  onDragEnd={endDrag}>
+                  {...(movable ? dragProps(task.id) : {})}>
                   <td>
                     <div className="task-cell">
+                      {arranged && picked && steps && <input type="checkbox" className="block-pick" aria-label={"Incluir " + task.title + " en el bloque"}
+                        checked={picked.includes(task.id)} onChange={() => pick(task.id)} />}
+                      {arranged && !picked && steps && <MoveButtons name={task.title} {...steps} />}
                       {ordering && filter !== "done" && shownMovable.length > 1 && task.finishedAt === null && (
                         movable ? (
-                          <span className="row-order">
-                            <button disabled={position === 0} onClick={() => moveNext(task.id, shownMovable[position - 1])}
-                              title="Subir" aria-label={"Subir " + task.title}><ChevronUp size={14} /></button>
-                            <button disabled={position === shownMovable.length - 1} onClick={() => moveNext(task.id, shownMovable[position + 1])}
-                              title="Bajar" aria-label={"Bajar " + task.title}><ChevronDown size={14} /></button>
-                          </span>
+                          <MoveButtons name={task.title} up={position > 0 ? () => moveNext(task.id, shownMovable[position - 1]) : undefined}
+                            down={position < shownMovable.length - 1 ? () => moveNext(task.id, shownMovable[position + 1]) : undefined} />
                         ) : <span className="row-order fixed" title={ordering.sequence.includes(task.id) ? "Tiene hora fija: cambia su hora para moverla" : "Ya está en marcha"}>
                           {ordering.sequence.includes(task.id) ? <Lock size={12} aria-hidden="true" /> : null}
                         </span>
@@ -992,10 +1156,12 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
                           <ListChecks size={13} aria-hidden="true" />{progress.done}/{progress.total}{open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
                         </button>
                       )}
+                      {arranged && !picked && steps && <BlockSelect task={task} blocks={blocks} current={parent} create={() => setPicked([task.id])}
+                        move={(blockId) => blockId ? moveTo(task.id, blockId, "into") : parent && moveTo(task.id, parent.id, "after")} />}
                     </div>
                   </td>
                   <td className={"table-goal" + (overdue ? " overdue" : "")}><span><Clock3 size={14} aria-hidden="true" />{goalLabel(task.goal, now)}</span></td>
-                  <td><StatusSelect task={task} onChange={(next) => changeStatus(task.id, next)} /></td>
+                  <td><StatusSelect task={task} onChange={(next) => changeStatus(task.id, next)} /><BottleneckButton task={task} report={() => reportBottleneck(task.id)} /></td>
                   <td>
                     <div className="row-actions">
                       {status === "done" && (quality.kind === "unreviewed" ? (
@@ -1034,15 +1200,15 @@ function QualityBadge({ task, state }: { task: Task; state: ReturnType<typeof qu
   return null;
 }
 
-function StatusSelect({ task, onChange }: { task: Task; onChange: (status: TaskStatus) => void }) {
-  const status = statusOf(task);
+function StatusSelect({ task, onChange }: { task: Task; onChange: (status: ShownStatus) => void }) {
+  const status = shownStatus(task);
   return (
     <span className={"task-status status-select " + status}>
       <i aria-hidden="true" />
-      <span aria-hidden="true">{statusLabels[status]}</span>
+      <span aria-hidden="true">{shownStatusLabels[status]}</span>
       <ChevronDown size={12} aria-hidden="true" />
-      <select aria-label={"Estado de " + task.title} value={status} onChange={(event) => onChange(event.target.value as TaskStatus)}>
-        {(Object.keys(statusLabels) as TaskStatus[]).map((key) => <option key={key} value={key}>{statusLabels[key]}</option>)}
+      <select aria-label={"Estado de " + task.title} value={status} onChange={(event) => onChange(event.target.value as ShownStatus)}>
+        {(Object.keys(shownStatusLabels) as ShownStatus[]).map((key) => <option key={key} value={key}>{shownStatusLabels[key]}</option>)}
       </select>
     </span>
   );
@@ -1158,14 +1324,16 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
   defaultDate?: string;
   /** For a quality task, the task it improves (if it still exists). */
   improves?: Task; openTask: (id: string) => void; openQuality?: () => void; close: () => void;
-  save: (fields: TaskFields, action: SaveAction, status?: TaskStatus, finishedAt?: number) => void; remove?: () => void;
+  save: (fields: TaskFields, action: SaveAction, status?: ShownStatus, finishedAt?: number, report?: BottleneckReport) => void; remove?: () => void;
 }) {
-  const initialStatus = task ? statusOf(task) : "pending";
-  const [status, setStatus] = useState<TaskStatus>(initialStatus);
+  const initialStatus = task ? shownStatus(task) : "pending";
+  const [status, setStatus] = useState<ShownStatus>(initialStatus);
+  const isFinished = status === "done" || status === "bottleneck";
+  const [report, setReport] = useState<BottleneckReport>(() => (task && bottleneckOf(task)) ?? emptyReport);
   const [finish, setFinish] = useState(task?.finishedAt != null ? localInput(task.finishedAt) : "");
   const [finishEdited, setFinishEdited] = useState(false);
   const finishAt = finish ? fromLocalTime(...(finish.split("T") as [string, string])) : NaN;
-  const discarded = task && status === "done" && finishEdited && Number.isFinite(finishAt) ? timeAfter(task, finishAt) : 0;
+  const discarded = task && isFinished && finishEdited && Number.isFinite(finishAt) ? timeAfter(task, finishAt) : 0;
   const initial = task ?? draft;
   const [subtasks, setSubtasks] = useState<Subtask[]>(initial?.subtasks ?? []);
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
@@ -1197,7 +1365,7 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
       setError("El inicio previsto debe ser una fecha válida y anterior a la hora meta.");
       return;
     }
-    const editFinish = status === "done" && finishEdited;
+    const editFinish = isFinished && finishEdited;
     if (editFinish && (!Number.isFinite(finishAt) || finishAt > Date.now())) {
       setError(Number.isFinite(finishAt) ? "La hora de terminación no puede estar en el futuro." : "Elige una fecha válida para la hora de terminación.");
       return;
@@ -1211,13 +1379,14 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
       action === "start" || action === "finish" ? action : "save",
       status !== initialStatus ? status : undefined,
       editFinish ? finishAt : undefined,
+      status === "bottleneck" ? report : undefined,
     );
   }
 
-  function changeStatus(next: TaskStatus) {
+  function changeStatus(next: ShownStatus) {
     setStatus(next);
     // Finishing from the editor defaults to now; the time can then be moved back.
-    if (next === "done" && !finish) setFinish(localInput(Date.now()));
+    if ((next === "done" || next === "bottleneck") && !finish) setFinish(localInput(Date.now()));
   }
 
   function addSubtask() {
@@ -1250,16 +1419,17 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
           <datalist id="client-options">{clients.map((name) => <option key={name} value={name} />)}</datalist>
         </label>
         {task && (
-          <div className={status === "done" ? "form-grid status-grid" : undefined}>
-            <label>Estado<span className="select-wrap"><select value={status} onChange={(event) => changeStatus(event.target.value as TaskStatus)}>
-              {(Object.keys(statusLabels) as TaskStatus[]).map((key) => <option value={key} key={key}>{statusLabels[key]}</option>)}
+          <div className={isFinished ? "form-grid status-grid" : undefined}>
+            <label>Estado<span className="select-wrap"><select value={status} onChange={(event) => changeStatus(event.target.value as ShownStatus)}>
+              {(Object.keys(shownStatusLabels) as ShownStatus[]).map((key) => <option value={key} key={key}>{shownStatusLabels[key]}</option>)}
             </select><ChevronDown aria-hidden="true" size={14} /></span></label>
-            {status === "done" && (
+            {isFinished && (
               <label>Hora de terminación<input type="datetime-local" required value={finish} max={localInput(now)}
                 onChange={(event) => { setFinish(event.target.value); setFinishEdited(true); }} /></label>
             )}
           </div>
         )}
+        {status === "bottleneck" && <BottleneckFields value={report} change={setReport} />}
         {discarded > 0 && <div className="form-hint">Se descartarán {durationLabel(discarded)} registrados después de esa hora.</div>}
         <fieldset className="execution-field">
           <legend>Quién la hará</legend>
@@ -1324,7 +1494,7 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
             {remove && <button type="button" className="button delete-task" onClick={() => setConfirmDelete(true)}><Trash2 size={17} />Eliminar tarea</button>}
             {openQuality && <button type="button" className="button secondary" onClick={openQuality}><ShieldCheck size={16} />Mejorar calidad</button>}
             <button type="submit" className="button primary">{task ? "Guardar cambios" : "Guardar tarea"}</button>
-            {task?.finishedAt === null && status !== "done" && <button type="submit" value="finish" className="button secondary">Guardar y terminar</button>}
+            {task?.finishedAt === null && !isFinished && <button type="submit" value="finish" className="button secondary">Guardar y terminar</button>}
             {!task && <button type="submit" value="start" className="button secondary"><Play size={15} />Guardar e iniciar</button>}
           </div>
         )}

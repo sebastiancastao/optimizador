@@ -1,0 +1,19 @@
+.task-status.bottleneck { background: #fde8dc; color: #97400f; }
+.bottleneck-report { display: block; max-width: 100%; margin-top: 3px; padding: 2px 0; border: 0; background: transparent; color: var(--muted); font-size: .6875rem; line-height: 1.3; text-align: left; overflow-wrap: anywhere; }
+.bottleneck-report:hover { color: var(--brand-dark); text-decoration: underline; }
+.bottleneck-report.missing { color: #97400f; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
+
+.bottleneck-causes, .bottleneck-causes ul, .bottleneck-facts { margin: 0; padding: 0; list-style: none; }
+.bottleneck-causes { display: grid; gap: 14px; padding: 4px 19px 16px; }
+.bottleneck-cause { display: grid; grid-template-columns: minmax(150px, 28%) minmax(0, 1fr) 130px; align-items: center; gap: 14px; color: #2a2f42; font-size: .8125rem; font-variant-numeric: tabular-nums; }
+.bottleneck-cause strong { font-weight: 660; }
+.bottleneck-cause small { color: var(--muted); font-size: .75rem; }
+.bottleneck-causes ul { display: grid; gap: 3px; margin-top: 5px; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.bottleneck-causes .link-button, .bottleneck-facts .link-button { font-size: inherit; text-align: left; }
+.bottleneck-facts { display: grid; gap: 6px; padding: 0 19px; color: #414860; font-size: .8125rem; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .task-status.bottleneck { white-space: normal; line-height: 1.2; }
+  .bottleneck-causes, .bottleneck-facts { padding-inline: 12px; }
+  .bottleneck-cause { grid-template-columns: minmax(0, 1fr) auto; }
+  .bottleneck-cause .balance-track { grid-column: 1 / -1; grid-row: 2; height: 14px; }
+}

@@ -1,7 +1,7 @@
 import { ArrowRight, ArrowRightLeft, Repeat2 } from "lucide-react";
 import { Fragment } from "react";
 import type { SystemModel } from "./ai";
-import { qualityKinds, statusLabels, statusOf, type Task } from "./tasks";
+import { qualityKinds, statusLabel, type Task } from "./tasks";
 
 const relationLabels = { unblocks: "desbloquea", improves: "mejora", competes: "compite con" };
 
@@ -20,7 +20,7 @@ export default function SystemMap({ tasks, model, open }: {
     return (
       <button className="system-node" onClick={() => open(task.id)}>
         {task.title}
-        <small>{statusLabels[statusOf(task)]}{task.client && " · " + task.client}</small>
+        <small>{statusLabel(task)}{task.client && " · " + task.client}</small>
       </button>
     );
   }

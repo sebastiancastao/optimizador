@@ -1,4 +1,5 @@
 import { actionTypeOf, minutesIn, repeatedActions } from "./actions";
+import { bottlenecksPayload, bottleneckStats } from "./bottlenecks";
 import { clientKey } from "./clients";
 import { DAY, tasksForDay } from "./day";
 import { type Findings, habitOf, patternsPayload } from "./patterns";
@@ -6,7 +7,7 @@ import { clientBalance, weekdayOf, weekdays } from "./productivity";
 import { qualityLinks, qualityState } from "./quality";
 import {
   categories, type Category, clientNames, clientOf, type ClientTargets, clockTime, dayKey, elapsed, fromLocalTime, isAgentTask, newSubtask,
-  type QualityLink, recurringTemplate, statusLabels, statusOf, type Task, type TaskFields,
+  type QualityLink, recurringTemplate, statusLabel, statusOf, type Task, type TaskFields,
 } from "./tasks";
 
 // Systemic tasks for one day, computed on their own from the user's history.
@@ -454,7 +455,7 @@ export function dayPlanPayload(tasks: Task[], date: string, now: number, finding
     momento: date === dayKey(now) ? "hoy, son las " + clockTime(now) : "día futuro",
     tareasDelDia: dayTasks.slice(0, 40).map((task) => ({
       titulo: task.title.slice(0, 100), cliente: clientOf(task), categoria: categories[task.category],
-      quien: isAgentTask(task) ? "agente de IA" : "yo", estado: statusLabels[statusOf(task)],
+      quien: isAgentTask(task) ? "agente de IA" : "yo", estado: statusLabel(task),
       inicioPrevisto: time(task.plannedStart), horaMeta: time(task.goal), minutosPrevistos: task.effort,
     })),
     sugerenciasDelMotor: suggestions.map((item) => ({ titulo: item.title, hora: time(item.start), porQue: item.why.slice(0, 300) })),
@@ -466,6 +467,7 @@ export function dayPlanPayload(tasks: Task[], date: string, now: number, finding
       conAgente: action.tasks.filter(isAgentTask).length,
     })),
     clientes: clients,
+    cuellosDeBotella: bottlenecksPayload(bottleneckStats(tasks, { start: dayStart - 30 * DAY, end: dayStart + DAY })),
   };
 }
 

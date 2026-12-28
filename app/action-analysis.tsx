@@ -5,7 +5,7 @@ import { Fragment, useState } from "react";
 import { actionTypeLabels, type ActionGroupStat, type RepeatedAction, minutesIn } from "./actions";
 import { ClientDot } from "./client-ui";
 import type { Period } from "./productivity";
-import { durationLabel, goalLabel, statusLabels, statusOf, type Task } from "./tasks";
+import { durationLabel, goalLabel, shownStatus, statusLabel, statusOf, type Task } from "./tasks";
 
 const minutes = (value: number) => durationLabel(Math.round(value));
 const percent = (share: number) => Math.round(share * 100) + " %";
@@ -131,7 +131,7 @@ export function RepeatedActions({ actions, period, now, edit, start }: {
                         {action.tasks.map((task: Task) => (
                           <li key={task.id}>
                             <button className="link-button" onClick={() => edit(task.id)}>{task.title}</button>
-                            <span className={"task-status " + statusOf(task)}><i />{statusLabels[statusOf(task)]}</span>
+                            <span className={"task-status " + shownStatus(task)}><i />{statusLabel(task)}</span>
                             <small>{goalLabel(task.finishedAt ?? task.goal ?? task.createdAt, now)} · {minutes(minutesIn(task, period, now))} en el periodo</small>
                           </li>
                         ))}

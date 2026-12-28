@@ -24,7 +24,7 @@ export type AIEntry = { result: AIInsight; at: number; signature: string; model?
 
 const CACHE_KEY = "pulso.ai.v1";
 const CACHE_LIMIT = 16;
-// Reuse a successful code across panels until this tab reloads. Never persist it.
+// Reuse an accepted code across panels until this tab reloads. Never persist it.
 let tabCode = "";
 /** Whether the AI was already unlocked in this tab, so an automatic analysis can run without asking. */
 export const hasAccessCode = () => tabCode !== "";
@@ -117,6 +117,8 @@ async function askAI<T>(kind: AIKind | "chat", data: object, signal?: AbortSigna
         tabCode = "";
         return { error: code ? "Código incorrecto. Inténtalo de nuevo." : "", needsCode: true };
       }
+      // The server checks the code before anything else, so a later failure (no credits, a bad answer) means it was right.
+      if (body?.error && body.error !== "ai_access_unconfigured") tabCode = code;
       if (response.status === 404) return { error: "Esta versión de Pulso no tiene disponible el servicio de IA. Revisa el despliegue del servidor." };
       return { error: errorMessages[body?.error ?? ""] ?? "No se pudo contactar con ChatGPT. Inténtalo de nuevo en un momento." };
     }

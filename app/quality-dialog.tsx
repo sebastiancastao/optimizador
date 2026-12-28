@@ -3,7 +3,7 @@
 import { ArrowRight, Clock3, ListChecks, Plus, ShieldCheck, Sparkles } from "lucide-react";
 import { type QualityLinks, type QualityOption, qualityOptions } from "./quality";
 import { REWARD_POINTS } from "./rewards";
-import { durationLabel, qualityKinds, statusLabels, statusOf, type Task } from "./tasks";
+import { durationLabel, qualityKinds, shownStatus, statusLabel, type Task } from "./tasks";
 
 /** Lists the tasks that would improve `task`, and the ones already created for it. */
 export default function QualityPanel({ task, now, links, create, open }: {
@@ -24,7 +24,7 @@ export default function QualityPanel({ task, now, links, create, open }: {
               <li key={item.id}>
                 <button className="quality-linked-item" onClick={() => open(item.id)}>
                   <span><strong>{item.title}</strong><small>{qualityKinds[item.quality!.kind]}</small></span>
-                  <span className={"task-status " + statusOf(item)}><i />{statusLabels[statusOf(item)]}</span>
+                  <span className={"task-status " + shownStatus(item)}><i />{statusLabel(item)}</span>
                   <ArrowRight size={15} aria-hidden="true" />
                 </button>
               </li>
