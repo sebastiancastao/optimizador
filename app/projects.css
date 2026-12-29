@@ -1,0 +1,31 @@
+.quality-badge.project { max-width: 190px; background: var(--client-soft, #eeedff); color: var(--client, #4c45cb); }
+.quality-badge.project > span { overflow: hidden; text-overflow: ellipsis; }
+.quality-badge.project svg { flex: none; }
+.quality-badge.follows { background: #f0f2f7; color: #596278; }
+.link-fields, .project-picker { min-width: 0; margin: 0; padding: 0; border: 0; }
+.link-fields legend, .project-picker legend { margin-bottom: 6px; padding: 0; font-size: .8125rem; font-weight: 650; }
+.link-fields .form-hint { margin: 0; }
+.link-list { display: flex; flex-wrap: wrap; gap: 5px 14px; margin-top: 7px; color: #414860; font-size: .8125rem; }
+.link-list > span { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.link-list .link-button { text-align: left; font-size: inherit; overflow-wrap: anywhere; }
+.projects-card { min-width: 0; padding: 18px 19px; }
+.projects-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.projects-heading h2 { margin: 0; font-size: 1.0625rem; overflow-wrap: anywhere; }
+.projects-heading p { margin: 4px 0 0; color: var(--muted); font-size: .8125rem; }
+.project-list { display: grid; gap: 20px; margin: 16px 0 0; padding: 0; list-style: none; }
+.project-list > li { display: grid; gap: 8px; min-width: 0; }
+.project-title { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 2px 8px; }
+.project-title strong { font-size: .9375rem; overflow-wrap: anywhere; }
+.project-title small { display: block; font-weight: 400; color: var(--muted); font-size: .75rem; }
+.project-list .balance-track { display: block; height: 7px; overflow: hidden; border-radius: 4px; background: #eceef5; }
+.project-list .balance-fill { top: 0; bottom: 0; background: #4f4ce0; }
+.project-list ol { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.project-list ol li { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 9px; font-size: .8125rem; }
+.project-list ol .link-button { text-align: left; font-size: inherit; overflow-wrap: anywhere; }
+.project-list ol small { color: var(--muted); font-size: .75rem; }
+.project-previous { display: inline-flex; align-items: center; gap: 3px; overflow-wrap: anywhere; }
+.project-list > li > .link-button { justify-self: start; font-size: .75rem; }
+.project-picker ul { display: grid; gap: 8px; max-height: 260px; margin: 0; padding: 10px; overflow-y: auto; border: 1px solid #e3e5ee; border-radius: 8px; list-style: none; }
+.project-picker label { align-items: flex-start; }
+.project-picker label > span { min-width: 0; overflow-wrap: anywhere; }
+.project-picker small { display: block; color: var(--muted); font-size: .75rem; font-weight: 400; }

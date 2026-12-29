@@ -24,11 +24,17 @@ export const SUBTASK_TITLE_LIMIT = 200;
 export type StatusChange = { status: TaskStatus; at: number };
 export const STATUS_LOG_LIMIT = 100;
 export const CLIENT_NAME_LIMIT = 60;
+/** Must match worker/workspace-api.mjs. */
+export const PROJECT_NAME_LIMIT = 80;
 export type Task = {
   id: string;
   title: string;
   /** Who the task is for. null or missing means it has no client. */
   client?: string | null;
+  /** The client's project it is part of. Read it with projectOf: without a client there is no project. */
+  project?: string | null;
+  /** The id of the task it continues, from the same client. Read it with previousOf. */
+  follows?: string | null;
   category: Category;
   description: string;
   goal: number | null;
@@ -102,7 +108,7 @@ export type QualityKind = keyof typeof qualityKinds;
 /** of: the id of the task this one improves. */
 export type QualityLink = { of: string; kind: QualityKind };
 
-export type TaskFields = Pick<Task, "title" | "client" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart" | "subtasks" | "quality" | "reward">;
+export type TaskFields = Pick<Task, "title" | "client" | "project" | "follows" | "category" | "description" | "goal" | "effort" | "recurring" | "execution" | "plannedStart" | "subtasks" | "quality" | "reward">;
 export type CloudChange = { id: string; task: Task | null; changedAt: number; token: string };
 /** Weights per client (keyed by the lower-case name). A client without a weight shares equally; 0 leaves it out of the balance. */
 export type ClientTargets = Record<string, number>;
@@ -604,6 +610,7 @@ export function agentPrompt({ task, instructions }: Opportunity) {
   return [
     "Tarea: " + task.title,
     clientOf(task) !== null && "Cliente: " + clientOf(task),
+    clientOf(task) !== null && Boolean(task.project) && "Proyecto: " + task.project,
     task.description && "Contexto: " + task.description,
     steps.length > 0 && "Pasos pendientes:\n" + steps.join("\n"),
     task.goal !== null && "Hora meta: " + dayKey(task.goal) + " a las " + clockTime(task.goal) + " (Bogotá).",

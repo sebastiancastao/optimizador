@@ -21,6 +21,7 @@ const aiCommon = [
   "Si llega bienestar, tenlo en cuenta: la productividad es un sistema (cuerpo, mente, enfoque, compromisos, equilibrio y mejora), no la cantidad de tareas. Con poca energía, poco sueño o mucho estrés, propone menos carga, no más.",
   "Una tarea en estado «Cuello de botella» ya está terminada: no propongas terminarla. Su motivo dice qué la frenó; úsalo, junto con cuellosDeBotella si llega, para atacar la causa que más se repite o más tiempo cuesta. Un solo caso no es un patrón.",
   "«En reproceso» o reproceso significa que una tarea ya terminada se está rehaciendo o se rehízo. Usa el motivo y los datos de reprocesos, si llegan, para proponer cómo entregar bien a la primera; no lo trates como falta de esfuerzo.",
+  "proyecto agrupa tareas de un mismo cliente y continuaDe es la tarea anterior de la cadena: analízalas como un solo trabajo, propone el siguiente paso de esa cadena y avisa si se quedó a medias.",
   "No hagas diagnósticos médicos ni psicológicos. Las lecturas de cámara sin confirmar son indicios débiles: nunca las presentes como un hecho.",
 ].join("\n");
 

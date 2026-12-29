@@ -1,3 +1,4 @@
+import { linkText } from "./projects";
 import { REWARD_POINTS, rewardReason } from "./rewards";
 import {
   categories, clientOf, clockTime, dayKey, elapsed, isAgentTask, qualityKinds, statusLabel, bottleneckText, reworkText, subtaskProgress, type Task,
@@ -39,6 +40,7 @@ export function systemPayload(sample: Task[], total: number, periodLabel: string
         titulo: task.title,
         descripcion: task.description.slice(0, 360),
         cliente: clientOf(task),
+        ...linkText(task, sample),
         categoria: categories[task.category],
         responsable: isAgentTask(task) ? "agente de IA" : "yo",
         estado: statusLabel(task),

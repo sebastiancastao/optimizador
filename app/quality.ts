@@ -164,6 +164,7 @@ export function qualityTaskFields(task: Task, option: QualityOption): TaskFields
   return {
     title: option.title,
     client: clientOf(task),
+    project: task.project ?? null,
     category: option.category,
     description: option.description.slice(0, descriptionLimit),
     goal: null,

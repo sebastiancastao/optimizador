@@ -103,6 +103,11 @@ function taskFrom(input, id) {
       (reward !== undefined && !["auto", "always", "never"].includes(reward)) ||
       (plannedStart !== undefined && !optionalTimestamp(plannedStart)) ||
       (plannedStart != null && input.goal !== null && plannedStart >= input.goal)) return null;
+  // Must match PROJECT_NAME_LIMIT in app/tasks.ts.
+  const project = typeof input.project === "string" ? input.project.trim() || null : input.project;
+  if (project != null && (typeof project !== "string" || project.length > 80)) return null;
+  const { follows } = input;
+  if (follows != null && (typeof follows !== "string" || !taskIdPattern.test(follows) || follows === id)) return null;
   const subtasks = subtasksFrom(input.subtasks);
   if (subtasks === null) return null;
   const statusLog = statusLogFrom(input.statusLog);
@@ -115,7 +120,7 @@ function taskFrom(input, id) {
   if (reworks === null) return null;
 
   return {
-    id, title: input.title, client, description: input.description, category: input.category,
+    id, title: input.title, client, project, follows, description: input.description, category: input.category,
     goal: input.goal, effort: input.effort, recurring: input.recurring,
     execution, plannedStart, subtasks, statusLog, quality, reward, bottleneck, reworks,
     createdAt: input.createdAt, startedAt: input.startedAt, finishedAt: input.finishedAt,
@@ -256,12 +261,14 @@ function merge(records, changes) {
       const statusLog = task.statusLog ?? previous?.task?.statusLog;
       // Clients that predate the client field send none; keep what was stored. null clears it.
       const client = task.client === undefined ? previous?.task?.client ?? null : task.client;
+      const project = task.project === undefined ? previous?.task?.project ?? null : task.project;
+      const follows = task.follows === undefined ? previous?.task?.follows ?? null : task.follows;
       const quality = task.quality === undefined ? previous?.task?.quality ?? null : task.quality;
       const reward = task.reward ?? previous?.task?.reward ?? "auto";
       // Only a finished task can be a bottleneck.
       const bottleneck = task.finishedAt === null ? null : task.bottleneck === undefined ? previous?.task?.bottleneck ?? null : task.bottleneck;
       const reworks = task.reworks ?? previous?.task?.reworks ?? [];
-      next[id] = { changedAt, task: { ...task, reworks, client, execution, plannedStart, subtasks, quality, reward, bottleneck, ...(statusLog ? { statusLog } : {}) } };
+      next[id] = { changedAt, task: { ...task, reworks, client, project, follows, execution, plannedStart, subtasks, quality, reward, bottleneck, ...(statusLog ? { statusLog } : {}) } };
     }
   }
 

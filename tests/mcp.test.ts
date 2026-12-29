@@ -118,6 +118,17 @@ test("creates, times and finishes a task, and records a past habit, through the 
   assert.equal((await call("pulso_productividad", { periodo: "hoy" })).data.reprocesos.reprocesos, 1);
   await call("pulso_cronometro", { id, accion: "terminar" });
 
+  const next = await call("pulso_crear_tarea", { titulo: "Propuesta Acme 2", categoria: "focus", continuaDe: id, proyecto: "Venta" });
+  assert.equal(next.data.creada.cliente, "Acme", next.text);
+  assert.equal(next.data.creada.proyecto, "Venta");
+  assert.equal((await call("pulso_ver_tarea", { id })).data.sigueEn[0].id, next.data.creada.id);
+  assert.equal((await call("pulso_actualizar_tarea", { id, continuaDe: next.data.creada.id })).error, true, "no circles");
+  assert.equal((await call("pulso_crear_tarea", { titulo: "Otra marca", categoria: "focus", cliente: "Vozy", continuaDe: id })).error, true);
+  assert.equal((await call("pulso_buscar_tareas", { proyecto: "venta" })).data.total, 1);
+  const changed = await call("pulso_actualizar_tarea", { id: next.data.creada.id, cliente: "Vozy" });
+  assert.deepEqual([changed.data.tarea.proyecto, changed.data.tarea.continuaDe], [undefined, null]);
+  await call("pulso_eliminar_tarea", { id: next.data.creada.id });
+
   const yesterday = dayKey(Date.now() - 86_400_000);
   const habit = await call("pulso_registrar_actividad", { titulo: "Gimnasio", categoria: "personal", inicio: yesterday + " 06:30", minutos: 60 });
   assert.equal(habit.error, false, habit.text);

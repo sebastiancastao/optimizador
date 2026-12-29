@@ -8,6 +8,8 @@ import {
 import { type DragEvent, type FormEvent, Fragment, type HTMLAttributes, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BottleneckButton, BottleneckFields, BottleneckForm } from "./bottleneck-ui";
 import { ReworkBadge, ReworkForm, ReworkHistory, type ReworkRequest } from "./rework-ui";
+import { LinkBadges, LinkFields, ProjectForm, ProjectsSection, type ProjectTarget } from "./projects-ui";
+import { matchProject, previousOptions, projectOf, saveProject } from "./projects";
 import ActionRecommendations from "./action-recommendations";
 import { parallelPlan } from "./agent-parallel";
 import AgentParallelCard from "./agent-parallel-card";
@@ -82,7 +84,8 @@ type Overlay =
   | { kind: "client"; key?: string }
   | { kind: "quality"; id: string }
   | { kind: "bottleneck"; id: string }
-  | { kind: "rework"; id: string };
+  | { kind: "rework"; id: string }
+  | { kind: "project"; target: ProjectTarget };
 type ToastAction = { label: string; run: () => void };
 type Notify = (message: string, action?: ToastAction) => void;
 const emptySettings: WorkspaceSettings = { clientTargets: {}, changedAt: 0 };
@@ -373,6 +376,12 @@ export default function Workspace() {
     setToast(previousKey === undefined ? "Cliente guardado." : "Cliente actualizado.");
   }
 
+  function saveProjectTasks({ name: previous, ids }: ProjectTarget, name: string, chosen: string[]) {
+    commit((items) => saveProject(items, ids, chosen, name));
+    setOverlay(null);
+    setToast(chosen.length ? previous ? "Proyecto actualizado." : "Proyecto «" + name + "» creado." : "Proyecto deshecho. Sus tareas se conservan.");
+  }
+
   function deleteClient(key: string) {
     updateSettings((settings) => {
       const clientTargets = { ...settings.clientTargets };
@@ -644,7 +653,7 @@ export default function Workspace() {
       create={(draft) => setOverlay({ kind: "task", draft })} />
   );
   const taskListProps = {
-    now, filter, setFilter, edit: openTask, track, add: addTask, remove: confirmRemoval, changeStatus, reportBottleneck, updateSubtasks,
+    linkable: tasks, now, filter, setFilter, edit: openTask, track, add: addTask, remove: confirmRemoval, changeStatus, reportBottleneck, updateSubtasks,
     links, clients, clientFilter, setClientFilter, quickReview, openQuality,
   };
   const closeOverlay = () => setOverlay(null);
@@ -760,6 +769,8 @@ export default function Workspace() {
             removePrize={(id) => forget("prizes", id)} redeem={redeemPrize} undoRedeem={(id) => forget("redemptions", id)} />}
           {view === "clientes" && (
             <ClientsView tasks={tasks} now={now} registry={registry} links={links} filter={clientFilter} setFilter={setClientFilter} editClient={editClient}>
+              {filteredClient && <ProjectsSection key={filteredClient.key} tasks={tasks} client={filteredClient.name} now={now} open={openTask}
+                add={(draft) => setOverlay({ kind: "task", draft })} edit={(target) => setOverlay({ kind: "project", target })} />}
               <TaskList tasks={tasks} {...taskListProps} fixedClient />
             </ClientsView>
           )}
@@ -772,15 +783,23 @@ export default function Workspace() {
       </div>
 
       {overlay?.kind === "task" && (overlay.id === undefined || editTask) && (
-        <TaskEditor key={editTask?.id ?? "new"} task={editTask} draft={overlay.draft} now={now} clients={clients.map(({ name }) => name)} close={closeOverlay}
+        <TaskEditor key={editTask?.id ?? "new:" + (overlay.draft?.follows ?? "")} tasks={tasks} task={editTask} draft={overlay.draft} now={now} clients={clients.map(({ name }) => name)} close={closeOverlay}
           defaultClient={editTask ? undefined : filteredClient?.name}
           defaultDate={!editTask && date !== today && (view === "resumen" || (view === "tareas" && dayScope === "day")) ? date : undefined}
           improves={editTask?.quality ? tasks.find(({ id }) => id === editTask.quality!.of) : undefined}
           openTask={openTask} openQuality={editTask && !editTask.quality ? () => openQuality(editTask.id) : undefined}
+          continueTask={editTask && clientOf(editTask) ? () => setOverlay({ kind: "task", draft: {
+            client: clientOf(editTask), project: projectOf(editTask), follows: editTask.id, category: editTask.category, execution: editTask.execution,
+          } }) : undefined}
           openRework={editTask && editTask.finishedAt !== null ? () => setOverlay({ kind: "rework", id: editTask.id }) : undefined}
           save={(fields, action, status, finishedAt, report) => saveTask(fields, editTask?.id, action, status, finishedAt, report)}
           remove={editTask ? () => removeTask(editTask.id) : undefined}
         />
+      )}
+      {overlay?.kind === "project" && (
+        <Dialog title={overlay.target.name ? "Editar proyecto" : "Nuevo proyecto"} close={closeOverlay}>
+          <ProjectForm target={overlay.target} tasks={tasks} save={(name, ids) => saveProjectTasks(overlay.target, name, ids)} close={closeOverlay} />
+        </Dialog>
       )}
       {overlay?.kind === "client" && (
         <Dialog title={overlay.key === undefined ? "Nuevo cliente" : "Editar cliente"} close={closeOverlay}>
@@ -978,9 +997,10 @@ function inDefaultOrder(tasks: Task[], sequence: string[] = []) {
   return [...tasks].sort((a, b) => rank(a) - rank(b) || statusRank[statusOf(a)] - statusRank[statusOf(b)] || Math.sign(due(a) - due(b) || 0));
 }
 
-function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, remove, changeStatus, reportBottleneck, updateSubtasks,
+function TaskList({ tasks: allTasks, linkable, now, filter, setFilter, edit, track, add, remove, changeStatus, reportBottleneck, updateSubtasks,
   links, clients, clientFilter, setClientFilter, quickReview, openQuality, fixedClient = false, title, emptyText, dayOrder: ordering, layout }: {
-  tasks: Task[]; now: number; filter: Filter; setFilter: (filter: Filter) => void;
+  tasks: Task[]; /** Every task: one in the list can continue another from a different day. */ linkable: Task[];
+  now: number; filter: Filter; setFilter: (filter: Filter) => void;
   edit: (id: string) => void; track: Track; add: () => void; remove: (id: string) => void;
   changeStatus: (id: string, status: ShownStatus) => void; reportBottleneck: (id: string) => void;
   updateSubtasks: (id: string, change: (subtasks: Subtask[]) => Subtask[]) => void;
@@ -1177,7 +1197,7 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
                         </span>
                       )}
                       <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong>
-                        <TaskSubtitle task={task}><ReworkBadge task={task} /><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle></span></button>
+                        <TaskSubtitle task={task}><LinkBadges task={task} tasks={linkable} /><ReworkBadge task={task} /><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle></span></button>
                       {progress.total > 0 && (
                         <button className={"subtask-toggle" + (progress.done === progress.total ? " complete" : "")} aria-expanded={open} aria-controls={open ? panelId : undefined}
                           title={open ? "Ocultar subtareas" : "Ver subtareas"} aria-label={progress.done + " de " + progress.total + " subtareas completadas. " + (open ? "Ocultar" : "Ver") + " subtareas de " + task.title}
@@ -1347,7 +1367,8 @@ function matchClient(typed: string, clients: string[]) {
   return clients.find((existing) => existing.toLocaleLowerCase("es") === name.toLocaleLowerCase("es")) ?? name;
 }
 
-function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, improves, openTask, openQuality, openRework, close, save, remove }: {
+function TaskEditor({ tasks, continueTask, task, draft, now, clients, defaultClient, defaultDate, improves, openTask, openQuality, openRework, close, save, remove }: {
+  tasks: Task[]; /** Starts a new task that continues this one. */ continueTask?: () => void;
   task?: Task; draft?: Partial<TaskFields>; now: number; clients: string[]; defaultClient?: string;
   /** For a new task, the goal date to suggest (the day being viewed). */
   defaultDate?: string;
@@ -1370,6 +1391,8 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
   const [description, setDescription] = useState(initial?.description ?? "");
   const [client, setClient] = useState(initial?.client !== undefined ? clientOf(initial) ?? "" : defaultClient ?? "");
   const typedClient = cleanClientName(client);
+  const [project, setProject] = useState(initial?.project ?? "");
+  const [follows, setFollows] = useState(initial?.follows ?? "");
   const [category, setCategory] = useState<Category>(initial?.category ?? "focus");
   const [reward, setReward] = useState<RewardMode>(initial?.reward ?? "auto");
   const [execution, setExecution] = useState<Execution>(initial?.execution ?? "personal");
@@ -1403,8 +1426,10 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
     // A subtask typed but not yet added is kept; blank ones are dropped.
     const pending = newSubtaskTitle.trim() && subtasks.length < SUBTASK_LIMIT ? [newSubtask(newSubtaskTitle)] : [];
     const cleaned = [...subtasks, ...pending].map((item) => ({ ...item, title: item.title.trim() })).filter((item) => item.title);
+    const clientName = matchClient(client, clients) ?? null;
     save(
-      { title: title.trim(), client: matchClient(client, clients), description: description.trim(), category, reward, goal, effort: effort ? Number(effort) : null, recurring, execution, plannedStart, subtasks: cleaned },
+      { title: title.trim(), client: clientName, project: matchProject(project, clientName, tasks),
+        follows: previousOptions(tasks, clientName, task?.id).some(({ id }) => id === follows) ? follows : null, description: description.trim(), category, reward, goal, effort: effort ? Number(effort) : null, recurring, execution, plannedStart, subtasks: cleaned },
       action === "start" || action === "finish" ? action : "save",
       status !== initialStatus ? status : undefined,
       editFinish ? finishAt : undefined,
@@ -1447,6 +1472,8 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
             placeholder={clients.length ? "Elige uno o escribe un cliente nuevo" : "Ej. Acme"} autoComplete="off" />
           <datalist id="client-options">{clients.map((name) => <option key={name} value={name} />)}</datalist>
         </label>
+        <LinkFields task={task} tasks={tasks} client={matchClient(client, clients) ?? null} project={project} setProject={setProject} follows={follows} setFollows={setFollows}
+          open={openTask} continueTask={continueTask} />
         {task && (
           <div className={isFinished ? "form-grid status-grid" : undefined}>
             <label>Estado<span className="select-wrap"><select value={status} onChange={(event) => changeStatus(event.target.value as ShownStatus)}>

@@ -1,6 +1,7 @@
 import {
   categories, clientOf, clockTime, dayKey, elapsed, fromLocalTime, isAgentTask, personalIntervals, bottleneckText, reworkText, statusLabel, type Task,
 } from "./tasks";
+import { linkText } from "./projects";
 
 const minute = 60_000;
 const hour = 60 * minute;
@@ -92,6 +93,7 @@ export function dayPayload(tasks: Task[], dayTasks: Task[], date: string, now: n
         id: task.id,
         titulo: task.title,
         cliente: clientOf(task),
+        ...linkText(task, tasks),
         categoria: categories[task.category],
         quien: isAgentTask(task) ? "agente de IA" : "yo",
         estado: statusLabel(task),

@@ -8,6 +8,7 @@ import { workspaceApi } from "../worker/workspace-api.mjs";
 import { parallelPlan } from "../app/agent-parallel";
 import { actionTypeLabels, breakdown, minutesIn, repeatedActions, tasksInPeriod } from "../app/actions";
 import { bottlenecksPayload, bottleneckStats } from "../app/bottlenecks";
+import { matchProject, nextOf, previousOf, previousOptions, projectOf, sameClient } from "../app/projects";
 import { reworksPayload, reworkStats } from "../app/reworks";
 import { type CheckinFields, live, newCheckin, putRecord, wellbeingLimits } from "../app/checkins";
 import { DAY, focusOnDay, tasksForDay, timeOnDay } from "../app/day";
@@ -98,6 +99,7 @@ function taskSummary(task: Task, now: number) {
     id: task.id,
     titulo: task.title,
     cliente: clientOf(task),
+    ...(projectOf(task) ? { proyecto: projectOf(task) } : {}),
     categoria: categories[task.category],
     estado: statusLabel(task),
     responsable: isAgentTask(task) ? "agente de IA" : "yo",
@@ -114,10 +116,27 @@ function taskSummary(task: Task, now: number) {
   };
 }
 
+const linked = (task?: Task) => task ? { id: task.id, titulo: task.title, estado: statusLabel(task) } : null;
+
+/** Checks the project and the previous task against the client. undefined leaves a link as it was. */
+function linkFields(args: { proyecto?: string | null; continuaDe?: string | null }, task: Pick<Task, "client" | "project" | "follows"> & { id?: string }, tasks: Task[]) {
+  const previous = args.continuaDe ? findTask(tasks, args.continuaDe) : undefined;
+  const client = clientOf(task);
+  if ((previous || args.proyecto) && !client) throw new PulsoError("Los proyectos y las continuaciones son de un cliente: indica cliente.");
+  if (previous && !sameClient(previous, task)) throw new PulsoError("Solo se enlazan tareas de la misma marca: «" + previous.title + "» es de " + (clientOf(previous) ?? "ningún cliente") + ".");
+  if (previous && !previousOptions(tasks, client, task.id).includes(previous)) throw new PulsoError("Una tarea no puede continuar a sí misma ni a una que viene después de ella.");
+  return {
+    project: args.proyecto !== undefined ? matchProject(args.proyecto, client, tasks) : previous && !projectOf(task) ? projectOf(previous) : task.project ?? null,
+    follows: args.continuaDe !== undefined ? previous?.id ?? null : task.follows ?? null,
+  };
+}
+
 function taskDetail(task: Task, tasks: Task[], now: number) {
   const source = task.quality && tasks.find(({ id }) => id === task.quality!.of);
   return {
     ...taskSummary(task, now),
+    continuaDe: linked(previousOf(task, tasks)),
+    sigueEn: nextOf(task, tasks).map(linked),
     descripcion: task.description,
     creada: localTime(task.createdAt),
     pasos: (task.subtasks ?? []).map(({ id, title, done }) => ({ id, titulo: title, hecho: done })),
@@ -218,13 +237,14 @@ export function createServer(env: Env) {
     inputSchema: {
       estado: z.enum(["abiertas", "pendiente", "en_curso", "en_pausa", "terminada", "cuello_de_botella", "en_reproceso", "todas"]).optional().describe("abiertas por defecto"),
       cliente: z.string().optional(),
+      proyecto: z.string().optional(),
       texto: z.string().optional().describe("Busca en título y descripción"),
       desde: z.string().optional().describe("AAAA-MM-DD: con actividad, meta o cierre desde ese día"),
       hasta: z.string().optional().describe("AAAA-MM-DD, incluido"),
       limite: z.number().int().min(1).max(200).optional().describe("50 por defecto"),
     },
     annotations: read,
-  }, tool(async (args: { estado?: string; cliente?: string; texto?: string; desde?: string; hasta?: string; limite?: number }) => {
+  }, tool(async (args: { estado?: string; cliente?: string; proyecto?: string; texto?: string; desde?: string; hasta?: string; limite?: number }) => {
     const now = Date.now();
     let tasks = await load(env);
     const statusIds: Record<string, ShownStatus> = { pendiente: "pending", en_curso: "running", en_pausa: "paused", terminada: "done", cuello_de_botella: "bottleneck" };
@@ -235,6 +255,10 @@ export function createServer(env: Env) {
     if (args.cliente) {
       const wanted = args.cliente.trim().toLocaleLowerCase("es");
       tasks = tasks.filter((task) => clientOf(task)?.toLocaleLowerCase("es").includes(wanted));
+    }
+    if (args.proyecto) {
+      const wanted = args.proyecto.trim().toLocaleLowerCase("es");
+      tasks = tasks.filter((task) => projectOf(task)?.toLocaleLowerCase("es").includes(wanted));
     }
     if (args.texto) {
       const words = args.texto.toLocaleLowerCase("es").split(/\s+/).filter(Boolean);
@@ -488,7 +512,9 @@ export function createServer(env: Env) {
     inputSchema: {
       titulo: z.string().trim().min(1).max(100),
       categoria: category,
-      cliente: z.string().trim().max(60).optional(),
+      cliente: z.string().trim().max(60).optional().describe("Si continúa otra tarea, por defecto el de esa tarea"),
+      proyecto: z.string().trim().max(80).optional().describe("Proyecto del cliente del que forma parte"),
+      continuaDe: z.string().optional().describe("id de la tarea del mismo cliente a la que da continuidad"),
       descripcion: z.string().max(1200).optional(),
       horaMeta: localDate.optional().describe("Cuándo debe estar terminada (AAAA-MM-DD HH:MM, Bogotá)"),
       inicioPrevisto: localDate.optional(),
@@ -500,7 +526,7 @@ export function createServer(env: Env) {
     },
     annotations: write,
   }, tool(async (args: {
-    titulo: string; categoria: Category; cliente?: string; descripcion?: string; horaMeta?: string; inicioPrevisto?: string;
+    titulo: string; categoria: Category; cliente?: string; proyecto?: string; continuaDe?: string; descripcion?: string; horaMeta?: string; inicioPrevisto?: string;
     minutosPrevistos?: number; recurrente?: boolean; pasos?: string[]; porAgenteDeIA?: boolean; iniciar?: boolean;
   }) => {
     const now = Date.now();
@@ -508,8 +534,9 @@ export function createServer(env: Env) {
     const plannedStart = args.inicioPrevisto ? parseLocal(args.inicioPrevisto, "00:00") : null;
     if (goal !== null && plannedStart !== null && plannedStart >= goal) throw new PulsoError("El inicio previsto debe ser anterior a la hora meta.");
     const tasks = await load(env);
+    const client = args.cliente || (args.continuaDe ? clientOf(findTask(tasks, args.continuaDe)) : null);
     const task = newTask({
-      title: args.titulo, category: args.categoria, client: args.cliente || null, description: args.descripcion ?? "",
+      title: args.titulo, category: args.categoria, client, ...linkFields(args, { client }, tasks), description: args.descripcion ?? "",
       goal, effort: args.minutosPrevistos ?? null, recurring: args.recurrente ?? false, plannedStart,
       execution: args.porAgenteDeIA ? "agent" : "personal", subtasks: (args.pasos ?? []).map(newSubtask), quality: null, reward: "auto",
     }, now);
@@ -577,6 +604,8 @@ export function createServer(env: Env) {
       titulo: z.string().trim().min(1).max(100).optional(),
       descripcion: z.string().max(1200).optional(),
       cliente: z.string().trim().max(60).nullable().optional().describe("null o vacío para quitarlo"),
+      proyecto: z.string().trim().max(80).nullable().optional().describe("Proyecto del cliente; null para quitarla del proyecto"),
+      continuaDe: z.string().nullable().optional().describe("id de la tarea del mismo cliente que continúa; null para quitar el enlace"),
       categoria: category.optional(),
       horaMeta: localDate.nullable().optional().describe("null para quitarla"),
       minutosPrevistos: z.number().int().min(1).max(10080).nullable().optional(),
@@ -595,7 +624,7 @@ export function createServer(env: Env) {
     },
     annotations: write,
   }, tool(async (args: {
-    id: string; titulo?: string; descripcion?: string; cliente?: string | null; categoria?: Category; horaMeta?: string | null;
+    id: string; titulo?: string; descripcion?: string; cliente?: string | null; proyecto?: string | null; continuaDe?: string | null; categoria?: Category; horaMeta?: string | null;
     minutosPrevistos?: number | null; recurrente?: boolean; estado?: "pendiente" | "en_curso" | "en_pausa" | "terminada" | "cuello_de_botella" | "en_reproceso";
     motivoReproceso?: ReworkCause; quePasoReproceso?: string;
     motivoCuello?: BottleneckCause; quePasoCuello?: string; minutosPerdidos?: number;
@@ -622,6 +651,9 @@ export function createServer(env: Env) {
       ...(args.recurrente !== undefined && { recurring: args.recurrente }),
       goal, subtasks,
     };
+    // Projects and continuations stay with the client they were made for.
+    if (args.cliente !== undefined && clientOf(task) && !sameClient(task, edited)) Object.assign(edited, { project: null, follows: null });
+    if (args.proyecto !== undefined || args.continuaDe !== undefined) Object.assign(edited, linkFields(args, edited, tasks));
     let next = tasks.map((item) => item.id === task.id ? edited : item);
     const reported = args.motivoCuello !== undefined || args.quePasoCuello !== undefined || args.minutosPerdidos !== undefined;
     if (reported && args.estado !== "cuello_de_botella" && (args.estado || !bottleneckOf(task))) {
