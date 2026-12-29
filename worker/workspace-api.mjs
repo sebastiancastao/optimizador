@@ -68,6 +68,23 @@ function bottleneckFrom(value) {
   return { cause: value.cause, note: value.note, lost: value.lost };
 }
 
+// Must match reworkCauses, REWORK_LIMIT and REWORK_NOTE_LIMIT in app/tasks.ts.
+const reworkCauses = new Set(["error", "changes", "incomplete", "unclear", "agent", "tool", "other"]);
+
+function reworksFrom(value) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 30) return null;
+  const reworks = [];
+  for (const item of value) {
+    if (!item || !timestamp(item.at) || !timestamp(item.finishedAt) || !optionalTimestamp(item.goal) || !reworkCauses.has(item.cause) ||
+        typeof item.note !== "string" || item.note.length > 500) return null;
+    const bottleneck = bottleneckFrom(item.bottleneck ?? null);
+    if (bottleneck === false) return null;
+    reworks.push({ at: item.at, finishedAt: item.finishedAt, goal: item.goal, cause: item.cause, note: item.note, bottleneck });
+  }
+  return reworks;
+}
+
 function taskFrom(input, id) {
   if (!input || input.id !== id || typeof input.title !== "string" ||
       !input.title.trim() || input.title.length > 100 || !allowedCategories.has(input.category) ||
@@ -94,11 +111,13 @@ function taskFrom(input, id) {
   if (quality === false || quality?.of === id) return null;
   const bottleneck = bottleneckFrom(input.bottleneck);
   if (bottleneck === false) return null;
+  const reworks = reworksFrom(input.reworks);
+  if (reworks === null) return null;
 
   return {
     id, title: input.title, client, description: input.description, category: input.category,
     goal: input.goal, effort: input.effort, recurring: input.recurring,
-    execution, plannedStart, subtasks, statusLog, quality, reward, bottleneck,
+    execution, plannedStart, subtasks, statusLog, quality, reward, bottleneck, reworks,
     createdAt: input.createdAt, startedAt: input.startedAt, finishedAt: input.finishedAt,
     runningSince: input.runningSince, sessions: input.sessions.map(({ start, end }) => ({ start, end })),
   };
@@ -241,7 +260,8 @@ function merge(records, changes) {
       const reward = task.reward ?? previous?.task?.reward ?? "auto";
       // Only a finished task can be a bottleneck.
       const bottleneck = task.finishedAt === null ? null : task.bottleneck === undefined ? previous?.task?.bottleneck ?? null : task.bottleneck;
-      next[id] = { changedAt, task: { ...task, client, execution, plannedStart, subtasks, quality, reward, bottleneck, ...(statusLog ? { statusLog } : {}) } };
+      const reworks = task.reworks ?? previous?.task?.reworks ?? [];
+      next[id] = { changedAt, task: { ...task, reworks, client, execution, plannedStart, subtasks, quality, reward, bottleneck, ...(statusLog ? { statusLog } : {}) } };
     }
   }
 

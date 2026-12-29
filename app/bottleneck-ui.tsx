@@ -54,6 +54,9 @@ export function BottleneckAnalysis({ tasks, period, report, add }: {
 }) {
   const stats = bottleneckStats(tasks, period);
   const advice = bottleneckAdvice(stats);
+  // A task being redone keeps its old report in the figures, but it can no longer be edited.
+  const link = (task: Task) => tasks.some((item) => item.id === task.id && item.finishedAt === task.finishedAt)
+    ? <button className="link-button" onClick={() => report(task.id)}>{task.title}</button> : <span>{task.title} (rehecha)</span>;
   const peak = stats.causes[0]?.tasks.length ?? 0;
   const { bottlenecks, others } = stats.goals;
   const added = advice !== null && tasks.some((task) => task.finishedAt === null && task.title === advice.task.title);
@@ -81,7 +84,7 @@ export function BottleneckAnalysis({ tasks, period, report, add }: {
                     <span>{times(stat.tasks.length)}{stat.lost > 0 && <small> · {durationLabel(stat.lost)}</small>}</span>
                   </div>
                   <ul>{stat.tasks.slice(0, 3).map((task) => (
-                    <li key={task.id}><button className="link-button" onClick={() => report(task.id)}>{task.title}</button>{bottleneckOf(task)!.note && ": " + bottleneckOf(task)!.note}</li>
+                    <li key={task.id + task.finishedAt}>{link(task)}{bottleneckOf(task)!.note && ": " + bottleneckOf(task)!.note}</li>
                   ))}{stat.tasks.length > 3 && <li>y {stat.tasks.length - 3} más</li>}</ul>
                 </li>
               ))}
@@ -97,7 +100,7 @@ export function BottleneckAnalysis({ tasks, period, report, add }: {
           <ul className="bottleneck-facts">
             {bottlenecks.total > 0 && others.total > 0 && <li>Metas a tiempo: {bottlenecks.met} de {bottlenecks.total} en los cuellos de botella y {others.met} de {others.total} en las demás tareas.</li>}
             {stats.client && <li>El cliente con más cuellos de botella es {stats.client.name}: {times(stats.client.count)}.</li>}
-            {stats.unreported.length > 0 && <li>Falta el motivo de {stats.unreported.slice(0, 5).map((task, index) => <span key={task.id}>{index > 0 && ", "}<button className="link-button" onClick={() => report(task.id)}>{task.title}</button></span>)}{stats.unreported.length > 5 && " y " + (stats.unreported.length - 5) + " más"}.</li>}
+            {stats.unreported.length > 0 && <li>Falta el motivo de {stats.unreported.slice(0, 5).map((task, index) => <span key={task.id + task.finishedAt}>{index > 0 && ", "}{link(task)}</span>)}{stats.unreported.length > 5 && " y " + (stats.unreported.length - 5) + " más"}.</li>}
           </ul>
         </>
       )}

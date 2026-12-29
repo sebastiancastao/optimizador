@@ -10,6 +10,7 @@ import {
   type Advice, advise, dynamics, dynamicsPayload, evidenceLabels, GOOD_SCORE, type Link, MODEL_DAYS, type Variable, type VariableId, variableLabels,
 } from "./dynamics";
 import { changeLabel, effectLabels, type Findings, patternsPayload } from "./patterns";
+import { reworksPayload, reworkStats } from "./reworks";
 import { productivity } from "./productivity";
 import type { QualityOption } from "./quality";
 import { systemPayload, systemSample } from "./system";
@@ -85,6 +86,7 @@ export default function SystemView({ tasks: allTasks, checkins, memories, findin
   const pickLoop = (id: string) => { setSelected(null); setLoopId(loopId === id ? null : id); };
 
   const blocked = bottleneckStats(tasks, { start: now - 30 * DAY, end: now + 1 });
+  const redone = reworkStats(tasks, { start: now - 30 * DAY, end: now + 1 }, now);
   const missing = model.variables.filter(({ measured }) => !measured);
   const helping = model.variables.filter(({ score }) => score !== null && score >= GOOD_SCORE).sort((a, b) => b.score! - a.score!).slice(0, 3);
   const hurting = model.variables.filter(({ score }) => score !== null && score < GOOD_SCORE).sort((a, b) => a.score! - b.score!).slice(0, 3);
@@ -185,6 +187,7 @@ export default function SystemView({ tasks: allTasks, checkins, memories, findin
         <ul className="dynamics-reading">
           {worst && worst.score! < GOOD_SCORE && <li><strong>Ciclo que más te frena:</strong> {worst.name.toLocaleLowerCase("es")}. {worst.story}</li>}
           {blocked.tasks.length > 0 && <li><strong>Cuellos de botella (30 días):</strong> {blocked.tasks.length}{blocked.lost > 0 && ", con " + durationLabel(blocked.lost) + " perdidos"}.{blocked.causes[0] && " Motivo más reportado: " + blocked.causes[0].label.toLocaleLowerCase("es") + " (" + blocked.causes[0].tasks.length + ")."} <a className="link-button" href="#analisis">Ver el detalle</a></li>}
+          {redone.cases.length > 0 && <li><strong>Reprocesos (30 días):</strong> {redone.cases.length}{redone.minutes >= 1 && ", con " + durationLabel(Math.round(redone.minutes)) + " de trabajo repetido"}. Motivo más frecuente: {redone.causes[0].label.toLocaleLowerCase("es")} ({redone.causes[0].cases.length}). <a className="link-button" href="#analisis">Ver el detalle</a></li>}
           {helping.length > 0 && <li><strong>A tu favor:</strong> {names(helping.map(({ id }) => id))}.</li>}
           {hurting.length > 0 && <li><strong>Con más margen:</strong> {names(hurting.map(({ id }) => id))}.</li>}
           {matches.length > 0 && <li><strong>Tus días respaldan:</strong> {matches.map(phrase).join("; ")}.</li>}
@@ -208,7 +211,7 @@ export default function SystemView({ tasks: allTasks, checkins, memories, findin
 
       <AIPanel kind="system" cacheKey="system:model" title="Análisis sistémico con IA" auto
         description="ChatGPT une este modelo con tus tareas, tu bienestar y tu contexto para encontrar ciclos y experimentos que las reglas no ven."
-        build={() => ({ ...systemPayload(systemSample(recentTasks), recentTasks.length, "abiertas y terminadas en 30 días", now), modeloDinamico: dynamicsPayload(model), cuellosDeBotella: bottlenecksPayload(blocked), patrones: patternsPayload(findings) })}
+        build={() => ({ ...systemPayload(systemSample(recentTasks), recentTasks.length, "abiertas y terminadas en 30 días", now), modeloDinamico: dynamicsPayload(model), cuellosDeBotella: bottlenecksPayload(blocked), reprocesos: reworksPayload(redone), patrones: patternsPayload(findings) })}
         signature={JSON.stringify(recentTasks.map((task) => [task.id, task.title, statusKey(task), task.goal, task.effort, task.client]))}
         tasks={tasks} now={now} open={open} minutesLabel="Tiempo sugerido" empty={recentTasks.length ? undefined : "Añade tareas para analizar cómo se relacionan."} />
 

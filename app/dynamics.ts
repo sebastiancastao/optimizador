@@ -1,4 +1,5 @@
 import { bottleneckAdvice, bottleneckStats } from "./bottlenecks";
+import { reworkAdvice, reworkStats } from "./reworks";
 import type { Checkin } from "./checkins";
 import { DAY, shiftDay } from "./day";
 import { type Findings, habitOf } from "./patterns";
@@ -277,6 +278,17 @@ export function advise(model: Dynamics, allTasks: Task[], findings: Findings, no
         (stat.lost ? ", " + durationLabel(stat.lost) + " perdidos" : "") + "). " + blocked.detail,
       // The user named this one, so it goes ahead of most of what is inferred.
       weight: 150 + Math.min(100, stat.tasks.length * 15 + stat.lost / 10),
+      action: { kind: "add", fields: fields(task.title, task.category, task.effort, task.description) },
+    });
+  }
+  const redone = reworkAdvice(reworkStats(tasks, { start: now - 30 * DAY, end: now + 1 }, now));
+  if (redone) {
+    const { stat, task } = redone;
+    list.push({
+      id: "rework:" + redone.cause, goal: "quality", title: redone.title, chain: redone.chain, check: redone.check,
+      detail: "Motivo más frecuente de tus reprocesos: «" + stat.label.toLocaleLowerCase("es") + "» (" + (stat.cases.length === 1 ? "1 caso" : stat.cases.length + " casos") + " en 30 días" +
+        (stat.minutes >= 1 ? ", " + durationLabel(Math.round(stat.minutes)) + " de trabajo repetido" : "") + "). " + redone.detail,
+      weight: 150 + Math.min(100, stat.cases.length * 15 + stat.minutes / 10),
       action: { kind: "add", fields: fields(task.title, task.category, task.effort, task.description) },
     });
   }

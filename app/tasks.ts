@@ -49,6 +49,8 @@ export type Task = {
   reward?: RewardMode;
   /** Set on a finished task that held up the work. null or missing: finished as usual. */
   bottleneck?: BottleneckReport | null;
+  /** Each time the finished task was opened again to redo it, oldest first. */
+  reworks?: Rework[];
   example?: true;
 };
 
@@ -71,6 +73,22 @@ export const emptyReport: BottleneckReport = { cause: null, note: "", lost: null
 /** Must match worker/workspace-api.mjs. */
 export const BOTTLENECK_NOTE_LIMIT = 500;
 export const BOTTLENECK_LOST_LIMIT = 10080;
+
+export const reworkCauses = {
+  error: "Tenía errores",
+  changes: "Pidieron cambios",
+  incomplete: "Quedó incompleta",
+  unclear: "No estaba claro lo que se pedía",
+  agent: "El agente de IA lo hizo mal",
+  tool: "Falló una herramienta",
+  other: "Otro motivo",
+} as const;
+export type ReworkCause = keyof typeof reworkCauses;
+/** at: when it was opened again. finishedAt, goal and bottleneck: how the previous round ended. */
+export type Rework = { at: number; finishedAt: number; goal: number | null; cause: ReworkCause; note: string; bottleneck: BottleneckReport | null };
+/** Must match worker/workspace-api.mjs. */
+export const REWORK_LIMIT = 30;
+export const REWORK_NOTE_LIMIT = 500;
 
 export const qualityKinds = {
   review: "Revisión",
@@ -285,15 +303,25 @@ export const statusLabels: Record<TaskStatus, string> = {
 };
 
 /** What the user sees and picks. A bottleneck is a finished task everywhere else, so statusOf says "done". */
-export type ShownStatus = TaskStatus | "bottleneck";
-export const shownStatusLabels: Record<ShownStatus, string> = { ...statusLabels, bottleneck: "Cuello de botella" };
+export type ShownStatus = TaskStatus | "bottleneck" | "rework";
+export const shownStatusLabels: Record<ShownStatus, string> = { ...statusLabels, bottleneck: "Cuello de botella", rework: "En reproceso" };
+
+/** Open again after having been finished. */
+export const isRework = (task: Task) => task.finishedAt === null && Boolean(task.reworks?.length);
+
+/** What the user can choose: only finished work can be redone, and a rework that waits is not just "pending". */
+export function statusOptions(task: Task): ShownStatus[] {
+  return (Object.keys(shownStatusLabels) as ShownStatus[]).filter((status) =>
+    status === "rework" ? task.finishedAt !== null || isRework(task) : status !== "pending" || !isRework(task));
+}
 
 export function bottleneckOf(task: Task): BottleneckReport | null {
   return task.finishedAt === null ? null : task.bottleneck ?? null;
 }
 
 export function shownStatus(task: Task): ShownStatus {
-  return bottleneckOf(task) ? "bottleneck" : statusOf(task);
+  const status = statusOf(task);
+  return bottleneckOf(task) ? "bottleneck" : status === "pending" && isRework(task) ? "rework" : status;
 }
 
 /** The report in words, for the analyses with AI and for Claude. */
@@ -302,12 +330,17 @@ export function bottleneckText(task: Task) {
   return report && { motivo: report.cause && bottleneckCauses[report.cause], quePaso: report.note || null, minutosPerdidos: report.lost };
 }
 
+export function reworkText(task: Task) {
+  const last = task.reworks?.at(-1);
+  return last ? { veces: task.reworks!.length, abierto: isRework(task), motivo: reworkCauses[last.cause], quePaso: last.note || null } : null;
+}
+
 export const statusLabel = (task: Task) => shownStatusLabels[shownStatus(task)];
 
 /** Changes when the status or the reported cause does, to know when an analysis is out of date. */
 export function statusKey(task: Task) {
   const report = bottleneckOf(task);
-  return shownStatus(task) + (report?.cause ? ":" + report.cause : "");
+  return shownStatus(task) + (report?.cause ? ":" + report.cause : "") + (task.reworks?.length ? ":r" + task.reworks.length : "");
 }
 
 const newId = () => globalThis.crypto?.randomUUID?.() ?? Date.now() + "-" + Math.random().toString(36).slice(2);
@@ -419,6 +452,8 @@ export function setFinishTime(tasks: Task[], id: string, finishedAt: number) {
       .map(({ start, end }) => ({ start, end: Math.min(end, finishedAt) }));
     return {
       ...task, sessions, finishedAt, runningSince: null,
+      // A round that began after the new finish time never happened.
+      ...(task.reworks ? { reworks: task.reworks.filter(({ at }) => at <= finishedAt) } : {}),
       startedAt: task.startedAt === null ? null : Math.min(task.startedAt, finishedAt),
       createdAt: Math.min(task.createdAt, finishedAt),
     };
@@ -449,6 +484,19 @@ export function markBottleneck(tasks: Task[], id: string, report: BottleneckRepo
   const bottleneck = { cause: report.cause, note: report.note.trim().slice(0, BOTTLENECK_NOTE_LIMIT), lost: report.lost };
   return trackTask(tasks, id, "finish", now).map((task) => task.id === id ? { ...task, bottleneck } : task);
 }
+
+/** Opens a finished task again to redo it. Its logged time stays; what comes next counts as rework. */
+export function sendToRework(tasks: Task[], id: string, { cause, note, goal }: { cause: ReworkCause; note: string; goal: number | null }, now: number) {
+  const selected = tasks.find((task) => task.id === id);
+  if (!selected || selected.finishedAt === null || (selected.reworks?.length ?? 0) >= REWORK_LIMIT) return tasks;
+  const rework: Rework = { at: Math.max(now, selected.finishedAt), finishedAt: selected.finishedAt, goal: selected.goal, cause, note: note.trim().slice(0, REWORK_NOTE_LIMIT), bottleneck: bottleneckOf(selected) };
+  // The old goal and planned start belong to the previous round: kept, they would make this one late from the beginning.
+  return setTaskStatus(tasks, id, "pending", now).map((task) => task.id === id ? { ...task, goal, plannedStart: null, reworks: [...task.reworks ?? [], rework] } : task);
+}
+
+/** The task as it was before a rework. The list is explicit: the server reads a missing one as "keep what you have". */
+export const undoRework = (tasks: Task[], before: Task) =>
+  tasks.map((task) => task.id === before.id ? { ...before, reworks: before.reworks ?? [] } : task);
 
 export type AgentTemplate = {
   keywords: RegExp;

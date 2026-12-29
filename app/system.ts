@@ -1,6 +1,6 @@
 import { REWARD_POINTS, rewardReason } from "./rewards";
 import {
-  categories, clientOf, clockTime, dayKey, elapsed, isAgentTask, qualityKinds, statusLabel, bottleneckText, subtaskProgress, type Task,
+  categories, clientOf, clockTime, dayKey, elapsed, isAgentTask, qualityKinds, statusLabel, bottleneckText, reworkText, subtaskProgress, type Task,
 } from "./tasks";
 
 // Keep descriptions and steps within the AI route's request budget. Prefer current work and keep linked pairs together.
@@ -43,6 +43,7 @@ export function systemPayload(sample: Task[], total: number, periodLabel: string
         responsable: isAgentTask(task) ? "agente de IA" : "yo",
         estado: statusLabel(task),
         cuelloDeBotella: bottleneckText(task),
+        reproceso: reworkText(task),
         recurrente: task.recurring,
         pasosCompletados: done,
         totalPasos: total,

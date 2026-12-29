@@ -2,6 +2,7 @@ import { actionTypeOf, minutesIn, repeatedActions } from "./actions";
 import { bottlenecksPayload, bottleneckStats } from "./bottlenecks";
 import { clientKey } from "./clients";
 import { DAY, tasksForDay } from "./day";
+import { reworksPayload, reworkStats } from "./reworks";
 import { type Findings, habitOf, patternsPayload } from "./patterns";
 import { clientBalance, weekdayOf, weekdays } from "./productivity";
 import { qualityLinks, qualityState } from "./quality";
@@ -467,6 +468,7 @@ export function dayPlanPayload(tasks: Task[], date: string, now: number, finding
       conAgente: action.tasks.filter(isAgentTask).length,
     })),
     clientes: clients,
+    reprocesos: reworksPayload(reworkStats(tasks, { start: dayStart - 30 * DAY, end: dayStart + DAY }, now)),
     cuellosDeBotella: bottlenecksPayload(bottleneckStats(tasks, { start: dayStart - 30 * DAY, end: dayStart + DAY })),
   };
 }

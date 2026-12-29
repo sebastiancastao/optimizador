@@ -8,6 +8,8 @@ import AIPanel from "./ai-panel";
 import AnalysisContextCard from "./analysis-context";
 import { BottleneckAnalysis } from "./bottleneck-ui";
 import { bottlenecksPayload, bottleneckStats } from "./bottlenecks";
+import { ReworkAnalysis } from "./rework-ui";
+import { reworksPayload, reworkStats } from "./reworks";
 import { TaskSubtitle } from "./client-ui";
 import { ClientBalanceCard, HourChart, ProductivityMetrics, WeekdayChart } from "./insights";
 import type { Findings } from "./patterns";
@@ -139,6 +141,9 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
       <h2 className="analysis-section-title">Cuellos de botella</h2>
       <BottleneckAnalysis tasks={tasks} period={period} report={reportBottleneck} add={add} />
 
+      <h2 className="analysis-section-title">Reprocesos</h2>
+      <ReworkAnalysis tasks={tasks} period={period} now={now} open={edit} add={add} />
+
       <h2 className="analysis-section-title">Clientes</h2>
       <ClientBalanceCard tasks={tasks} data={insight} targets={clientTargets} saveTargets={saveClientTargets} edit={edit} start={start} />
 
@@ -146,7 +151,8 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
       <AIPanel kind="actions" cacheKey={"actions:" + range} title="Análisis de acciones con IA"
         description={"ChatGPT revisa tus tipos de acción y acciones repetidas (" + rangeLabel.toLocaleLowerCase("es") + ") y te dice qué automatizar, agrupar o reprogramar."}
         build={() => ({ ...actionsPayload(periodLabel, insight, byType, byCategory, repeated,
-          { finished: finished.length, onTime: onTime.length, overdue }), cuellosDeBotella: bottlenecksPayload(bottleneckStats(tasks, period)) })}
+          { finished: finished.length, onTime: onTime.length, overdue }), cuellosDeBotella: bottlenecksPayload(bottleneckStats(tasks, period)),
+          reprocesos: reworksPayload(reworkStats(tasks, period, now)) })}
         signature={signature} tasks={tasks} now={now} open={edit} minutesLabel="Ahorro por semana"
         empty={periodTasks.length ? undefined : "No hay tareas en este periodo para analizar."} />
       <ActionBreakdown byType={byType} byCategory={byCategory} />

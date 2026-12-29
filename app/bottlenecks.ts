@@ -19,9 +19,13 @@ export type BottleneckStats = {
   client: { name: string; count: number } | null;
 };
 
+/** The task as it was each time it ended as a bottleneck before being redone, so its report still counts. */
+const pastBottlenecks = (task: Task): Task[] => (task.reworks ?? []).flatMap(({ finishedAt, goal, bottleneck }) =>
+  bottleneck ? [{ ...task, finishedAt, goal, bottleneck, runningSince: null }] : []);
+
 /** Bottlenecks among the tasks finished in the period. */
 export function bottleneckStats(allTasks: Task[], { start, end }: Period): BottleneckStats {
-  const finished = allTasks.filter((task) => !isExampleTask(task) && task.finishedAt !== null && task.finishedAt >= start && task.finishedAt < end);
+  const finished = allTasks.flatMap((task) => [task, ...pastBottlenecks(task)]).filter((task) => !isExampleTask(task) && task.finishedAt !== null && task.finishedAt >= start && task.finishedAt < end);
   const tasks = finished.filter(bottleneckOf).sort((a, b) => b.finishedAt! - a.finishedAt!);
   const lostIn = (items: Task[]) => items.reduce((sum, task) => sum + (bottleneckOf(task)!.lost ?? 0), 0);
   const goals = (items: Task[]) => {

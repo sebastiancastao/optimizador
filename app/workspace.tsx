@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { type DragEvent, type FormEvent, Fragment, type HTMLAttributes, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BottleneckButton, BottleneckFields, BottleneckForm } from "./bottleneck-ui";
+import { ReworkBadge, ReworkForm, ReworkHistory, type ReworkRequest } from "./rework-ui";
 import ActionRecommendations from "./action-recommendations";
 import { parallelPlan } from "./agent-parallel";
 import AgentParallelCard from "./agent-parallel-card";
@@ -46,7 +47,7 @@ import { addBlock, arrange, blocksOf, blockWith, changeBlock, type DropPlace, ty
 import {
   agentPrompt, bottleneckOf, type BottleneckReport, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientOf, clockTime, dayKey, durationLabel, elapsed,
   emptyReport, type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, markBottleneck, newSubtask, newTask, type Opportunity,
-  opportunitiesFor, qualityKinds, recordStatusChanges, type RewardMode, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, type ShownStatus, shownStatus, shownStatusLabels, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
+  opportunitiesFor, qualityKinds, recordStatusChanges, sendToRework, statusOptions, undoRework, type RewardMode, RUNNING_LIMIT, setFinishTime, settingsFrom, setTaskStatus, type ShownStatus, shownStatus, shownStatusLabels, statusLabels, statusOf, STORAGE_KEY, SUBTASK_LIMIT, SUBTASK_TITLE_LIMIT, type Subtask,
   subtaskProgress, type Task, type TaskFields, taskMeta, tasksToPause, timeAfter, timerLabel, trackTask, type WorkspaceData, type WorkspaceSettings,
 } from "./tasks";
 import { pointsBalance, systemIndex, wellbeingPayload, wellbeingPoints } from "./wellbeing";
@@ -80,7 +81,8 @@ type Overlay =
   | { kind: "note" }
   | { kind: "client"; key?: string }
   | { kind: "quality"; id: string }
-  | { kind: "bottleneck"; id: string };
+  | { kind: "bottleneck"; id: string }
+  | { kind: "rework"; id: string };
 type ToastAction = { label: string; run: () => void };
 type Notify = (message: string, action?: ToastAction) => void;
 const emptySettings: WorkspaceSettings = { clientTargets: {}, changedAt: 0 };
@@ -485,8 +487,27 @@ export default function Workspace() {
     setToast("Motivo guardado. Entra en tus análisis.", { label: "Ver análisis", run: () => { window.location.hash = "analisis"; } });
   }
 
-  function changeStatus(id: string, status: ShownStatus) {
-    if (status === "bottleneck") return reportBottleneck(id);
+  function saveRework(id: string, request: ReworkRequest, start: boolean) {
+    const timestamp = Date.now();
+    const before = latestData().tasks.find((task) => task.id === id);
+    setOverlay(null);
+    // Another tab may have opened it again while the dialog was open.
+    if (!before || before.finishedAt === null) return;
+    commit((tasks) => {
+      const next = sendToRework(tasks, id, request, timestamp);
+      return start ? trackTask(next, id, "start", timestamp) : next;
+    }, timestamp);
+    setNow(timestamp);
+    setToast((start ? "Reproceso en marcha." : "Tarea en reproceso, pendiente de rehacer.") + (rewardReason(before) ? " −" + REWARD_POINTS + " puntos hasta que la termines." : ""), {
+      label: "Deshacer", run: () => commit((tasks) => undoRework(tasks, before)),
+    });
+  }
+
+  function changeStatus(id: string, choice: ShownStatus) {
+    if (choice === "bottleneck") return reportBottleneck(id);
+    if (choice === "rework" && latestData().tasks.some((task) => task.id === id && task.finishedAt !== null)) return setOverlay({ kind: "rework", id });
+    // An open rework goes back to waiting.
+    const status = choice === "rework" ? "pending" : choice;
     const timestamp = Date.now();
     let message: [string, ToastAction?] = [""];
     commit((tasks) => {
@@ -518,7 +539,7 @@ export default function Workspace() {
       let next = created ? [created, ...tasks] : tasks.map((task) => task.id === taskId ? { ...task, ...fields } : task);
       if (action !== "save") return trackTask(next, taskId, action, timestamp);
       if (report) next = markBottleneck(next, taskId, report, timestamp);
-      else if (status && status !== "bottleneck") next = setTaskStatus(next, taskId, status, timestamp);
+      else if (status && status !== "bottleneck") next = setTaskStatus(next, taskId, status === "rework" ? "pending" : status, timestamp);
       if (finishedAt !== undefined) next = setFinishTime(next, taskId, finishedAt);
       // A running task handled by you pauses any other task you were timing (e.g. after reassigning it from an agent).
       const saved = next.find((task) => task.id === taskId);
@@ -606,6 +627,7 @@ export default function Workspace() {
   const taskToDelete = overlay?.kind === "delete" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const agent = overlay?.kind === "agent" ? suggestions.find(({ task }) => task.id === overlay.id) : undefined;
   const bottleneckTask = overlay?.kind === "bottleneck" ? tasks.find(({ id }) => id === overlay.id) : undefined;
+  const reworkTask = overlay?.kind === "rework" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const qualityTask = overlay?.kind === "quality" ? tasks.find(({ id }) => id === overlay.id) : undefined;
   const registry = data.settings?.clients ?? {};
   const clients = allClients(tasks, registry);
@@ -755,6 +777,7 @@ export default function Workspace() {
           defaultDate={!editTask && date !== today && (view === "resumen" || (view === "tareas" && dayScope === "day")) ? date : undefined}
           improves={editTask?.quality ? tasks.find(({ id }) => id === editTask.quality!.of) : undefined}
           openTask={openTask} openQuality={editTask && !editTask.quality ? () => openQuality(editTask.id) : undefined}
+          openRework={editTask && editTask.finishedAt !== null ? () => setOverlay({ kind: "rework", id: editTask.id }) : undefined}
           save={(fields, action, status, finishedAt, report) => saveTask(fields, editTask?.id, action, status, finishedAt, report)}
           remove={editTask ? () => removeTask(editTask.id) : undefined}
         />
@@ -772,6 +795,11 @@ export default function Workspace() {
       {bottleneckTask && (
         <Dialog title="Cuello de botella" close={closeOverlay}>
           <BottleneckForm key={bottleneckTask.id} task={bottleneckTask} save={(report) => saveReport(bottleneckTask.id, report)} close={closeOverlay} />
+        </Dialog>
+      )}
+      {reworkTask && reworkTask.finishedAt !== null && (
+        <Dialog title="Enviar a reproceso" close={closeOverlay}>
+          <ReworkForm key={reworkTask.id} task={reworkTask} now={now} save={(request, start) => saveRework(reworkTask.id, request, start)} close={closeOverlay} />
         </Dialog>
       )}
       {taskToDelete && (
@@ -1149,7 +1177,7 @@ function TaskList({ tasks: allTasks, now, filter, setFilter, edit, track, add, r
                         </span>
                       )}
                       <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong>
-                        <TaskSubtitle task={task}><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle></span></button>
+                        <TaskSubtitle task={task}><ReworkBadge task={task} /><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle></span></button>
                       {progress.total > 0 && (
                         <button className={"subtask-toggle" + (progress.done === progress.total ? " complete" : "")} aria-expanded={open} aria-controls={open ? panelId : undefined}
                           title={open ? "Ocultar subtareas" : "Ver subtareas"} aria-label={progress.done + " de " + progress.total + " subtareas completadas. " + (open ? "Ocultar" : "Ver") + " subtareas de " + task.title}
@@ -1209,7 +1237,7 @@ function StatusSelect({ task, onChange }: { task: Task; onChange: (status: Shown
       <span aria-hidden="true">{shownStatusLabels[status]}</span>
       <ChevronDown size={12} aria-hidden="true" />
       <select aria-label={"Estado de " + task.title} value={status} onChange={(event) => onChange(event.target.value as ShownStatus)}>
-        {(Object.keys(shownStatusLabels) as ShownStatus[]).map((key) => <option key={key} value={key}>{shownStatusLabels[key]}</option>)}
+        {statusOptions(task).map((key) => <option key={key} value={key}>{shownStatusLabels[key]}</option>)}
       </select>
     </span>
   );
@@ -1319,12 +1347,12 @@ function matchClient(typed: string, clients: string[]) {
   return clients.find((existing) => existing.toLocaleLowerCase("es") === name.toLocaleLowerCase("es")) ?? name;
 }
 
-function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, improves, openTask, openQuality, close, save, remove }: {
+function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, improves, openTask, openQuality, openRework, close, save, remove }: {
   task?: Task; draft?: Partial<TaskFields>; now: number; clients: string[]; defaultClient?: string;
   /** For a new task, the goal date to suggest (the day being viewed). */
   defaultDate?: string;
   /** For a quality task, the task it improves (if it still exists). */
-  improves?: Task; openTask: (id: string) => void; openQuality?: () => void; close: () => void;
+  improves?: Task; openTask: (id: string) => void; openQuality?: () => void; openRework?: () => void; close: () => void;
   save: (fields: TaskFields, action: SaveAction, status?: ShownStatus, finishedAt?: number, report?: BottleneckReport) => void; remove?: () => void;
 }) {
   const initialStatus = task ? shownStatus(task) : "pending";
@@ -1422,7 +1450,7 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
         {task && (
           <div className={isFinished ? "form-grid status-grid" : undefined}>
             <label>Estado<span className="select-wrap"><select value={status} onChange={(event) => changeStatus(event.target.value as ShownStatus)}>
-              {(Object.keys(shownStatusLabels) as ShownStatus[]).map((key) => <option value={key} key={key}>{shownStatusLabels[key]}</option>)}
+              {statusOptions(task).filter((key) => key !== "rework" || task.finishedAt === null).map((key) => <option value={key} key={key}>{shownStatusLabels[key]}</option>)}
             </select><ChevronDown aria-hidden="true" size={14} /></span></label>
             {isFinished && (
               <label>Hora de terminación<input type="datetime-local" required value={finish} max={localInput(now)}
@@ -1487,12 +1515,14 @@ function TaskEditor({ task, draft, now, clients, defaultClient, defaultDate, imp
             durationLabel(Math.floor(elapsed(task, now) / minute)) + " registrados",
           ].filter(Boolean).join(" · ")}</p>
         )}
+        {task && <ReworkHistory task={task} now={now} />}
         {error && <div className="form-error" role="alert">{error}</div>}
         {confirmDelete && task && remove ? (
           <DeleteConfirmation task={task} cancel={() => setConfirmDelete(false)} remove={remove} />
         ) : (
           <div className="dialog-footer editor-footer">
             {remove && <button type="button" className="button delete-task" onClick={() => setConfirmDelete(true)}><Trash2 size={17} />Eliminar tarea</button>}
+            {openRework && <button type="button" className="button secondary" onClick={openRework}><RotateCcw size={16} />Rehacer</button>}
             {openQuality && <button type="button" className="button secondary" onClick={openQuality}><ShieldCheck size={16} />Mejorar calidad</button>}
             <button type="submit" className="button primary">{task ? "Guardar cambios" : "Guardar tarea"}</button>
             {task?.finishedAt === null && !isFinished && <button type="submit" value="finish" className="button secondary">Guardar y terminar</button>}

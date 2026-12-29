@@ -8,6 +8,7 @@ import { workspaceApi } from "../worker/workspace-api.mjs";
 import { parallelPlan } from "../app/agent-parallel";
 import { actionTypeLabels, breakdown, minutesIn, repeatedActions, tasksInPeriod } from "../app/actions";
 import { bottlenecksPayload, bottleneckStats } from "../app/bottlenecks";
+import { reworksPayload, reworkStats } from "../app/reworks";
 import { type CheckinFields, live, newCheckin, putRecord, wellbeingLimits } from "../app/checkins";
 import { DAY, focusOnDay, tasksForDay, timeOnDay } from "../app/day";
 import { type DayOrder, dayOrder } from "../app/day-order";
@@ -16,7 +17,7 @@ import { changeLabel, effectLabels, type EffectId, factorKindLabels, isClear, sy
 import { type Period, productivity } from "../app/productivity";
 import {
   categories, type Category, clientOf, clockTime, CONTEXT_LIMIT, DAY_ORDER_TASKS, dayKey, elapsed, fromLocalTime, isAgentTask, newSubtask, newTask, qualityKinds,
-  recordStatusChanges, settingsFrom, type WorkspaceSettings, setTaskStatus, type BottleneckCause, bottleneckCauses, bottleneckOf, bottleneckText, emptyReport, markBottleneck, type ShownStatus, shownStatus, statusHistory, statusLabel, statusLabels, statusOf, subtaskProgress, type Task, trackTask,
+  recordStatusChanges, settingsFrom, type WorkspaceSettings, setTaskStatus, isRework, reworkCauses, type ReworkCause, reworkText, sendToRework, type BottleneckCause, bottleneckCauses, bottleneckOf, bottleneckText, emptyReport, markBottleneck, type ShownStatus, shownStatus, statusHistory, statusLabel, statusLabels, statusOf, subtaskProgress, type Task, trackTask,
 } from "../app/tasks";
 
 import { pointsBalance, wellbeingPayload, wellbeingPoints } from "../app/wellbeing";
@@ -108,6 +109,7 @@ function taskSummary(task: Task, now: number) {
     minutosRegistrados: Math.round(elapsed(task, now) / minute),
     recurrente: task.recurring,
     ...(bottleneckOf(task) ? { cuelloDeBotella: bottleneckText(task) } : {}),
+    ...(task.reworks?.length ? { reproceso: reworkText(task) } : {}),
     ...(total ? { pasos: done + "/" + total } : {}),
   };
 }
@@ -214,7 +216,7 @@ export function createServer(env: Env) {
     title: "Buscar tareas",
     description: "Lista tareas con filtros (estado, cliente, texto, fechas). Devuelve ids para usar en las demás herramientas.",
     inputSchema: {
-      estado: z.enum(["abiertas", "pendiente", "en_curso", "en_pausa", "terminada", "cuello_de_botella", "todas"]).optional().describe("abiertas por defecto"),
+      estado: z.enum(["abiertas", "pendiente", "en_curso", "en_pausa", "terminada", "cuello_de_botella", "en_reproceso", "todas"]).optional().describe("abiertas por defecto"),
       cliente: z.string().optional(),
       texto: z.string().optional().describe("Busca en título y descripción"),
       desde: z.string().optional().describe("AAAA-MM-DD: con actividad, meta o cierre desde ese día"),
@@ -228,6 +230,7 @@ export function createServer(env: Env) {
     const statusIds: Record<string, ShownStatus> = { pendiente: "pending", en_curso: "running", en_pausa: "paused", terminada: "done", cuello_de_botella: "bottleneck" };
     const estado = args.estado ?? "abiertas";
     if (estado === "abiertas") tasks = tasks.filter((task) => task.finishedAt === null);
+    else if (estado === "en_reproceso") tasks = tasks.filter(isRework);
     else if (estado !== "todas") tasks = tasks.filter((task) => (estado === "cuello_de_botella" ? shownStatus(task) : statusOf(task)) === statusIds[estado]);
     if (args.cliente) {
       const wanted = args.cliente.trim().toLocaleLowerCase("es");
@@ -459,6 +462,7 @@ export function createServer(env: Env) {
       realFrentePrevisto: data.estimate ? Math.round(data.estimate.ratio * 100) + " % en " + data.estimate.tasks + " tareas" : null,
       minutosPorCliente: Object.fromEntries([...data.minutesByClient].map(([client, value]) => [client, Math.round(value)])),
       minutosSinCliente: Math.round(data.unassignedMinutes),
+      reprocesos: reworksPayload(reworkStats(tasks, period, now)),
       cuellosDeBotella: bottlenecksPayload(bottleneckStats(tasks, period)),
       metas: {
         conMetaEnElPeriodo: withGoal.length,
@@ -577,11 +581,14 @@ export function createServer(env: Env) {
       horaMeta: localDate.nullable().optional().describe("null para quitarla"),
       minutosPrevistos: z.number().int().min(1).max(10080).nullable().optional(),
       recurrente: z.boolean().optional(),
-      estado: z.enum(["pendiente", "en_curso", "en_pausa", "terminada", "cuello_de_botella"]).optional()
-        .describe("cuello_de_botella: queda terminada y además registra que frenó el trabajo; di el motivo si el usuario lo cuenta"),
+      estado: z.enum(["pendiente", "en_curso", "en_pausa", "terminada", "cuello_de_botella", "en_reproceso"]).optional()
+        .describe("en_reproceso: abre de nuevo una tarea terminada para rehacerla; exige motivoReproceso. cuello_de_botella: queda terminada y además registra que frenó el trabajo; di el motivo si el usuario lo cuenta"),
       motivoCuello: z.enum(Object.keys(bottleneckCauses) as [BottleneckCause, ...BottleneckCause[]]).optional()
         .describe("Por qué fue un cuello de botella. " + Object.entries(bottleneckCauses).map(([key, label]) => key + " = " + label).join(", ")),
       quePasoCuello: z.string().trim().max(500).optional().describe("Qué pasó, en palabras del usuario"),
+      motivoReproceso: z.enum(Object.keys(reworkCauses) as [ReworkCause, ...ReworkCause[]]).optional()
+        .describe("Por qué hay que rehacerla. " + Object.entries(reworkCauses).map(([key, label]) => key + " = " + label).join(", ")),
+      quePasoReproceso: z.string().trim().max(500).optional().describe("Qué hay que corregir, en palabras del usuario"),
       minutosPerdidos: z.number().int().min(1).max(10080).optional().describe("Tiempo que costó el cuello de botella"),
       pasosHechos: z.array(z.string()).optional().describe("ids o títulos de pasos a marcar como hechos"),
       pasosNuevos: z.array(z.string().trim().min(1).max(200)).optional(),
@@ -589,7 +596,8 @@ export function createServer(env: Env) {
     annotations: write,
   }, tool(async (args: {
     id: string; titulo?: string; descripcion?: string; cliente?: string | null; categoria?: Category; horaMeta?: string | null;
-    minutosPrevistos?: number | null; recurrente?: boolean; estado?: "pendiente" | "en_curso" | "en_pausa" | "terminada" | "cuello_de_botella";
+    minutosPrevistos?: number | null; recurrente?: boolean; estado?: "pendiente" | "en_curso" | "en_pausa" | "terminada" | "cuello_de_botella" | "en_reproceso";
+    motivoReproceso?: ReworkCause; quePasoReproceso?: string;
     motivoCuello?: BottleneckCause; quePasoCuello?: string; minutosPerdidos?: number;
     pasosHechos?: string[]; pasosNuevos?: string[];
   }) => {
@@ -619,7 +627,16 @@ export function createServer(env: Env) {
     if (reported && args.estado !== "cuello_de_botella" && (args.estado || !bottleneckOf(task))) {
       throw new PulsoError("El motivo solo se guarda en un cuello de botella: usa también estado «cuello_de_botella».");
     }
-    if (args.estado === "cuello_de_botella" || reported) {
+    if (args.estado === "en_reproceso") {
+      if (task.finishedAt === null) throw new PulsoError(isRework(task) ? "«" + task.title + "» ya está en reproceso." : "Solo se puede rehacer una tarea terminada.");
+      if (!args.motivoReproceso) throw new PulsoError("Pregunta al usuario por qué hay que rehacerla e indica motivoReproceso.");
+      next = sendToRework(next, task.id, { cause: args.motivoReproceso, note: args.quePasoReproceso ?? "", goal: args.horaMeta ? goal : null }, now);
+      if (next.find(({ id }) => id === task.id)!.finishedAt !== null) throw new PulsoError("La tarea llegó al límite de reprocesos: crea una nueva.");
+      // The round that ends keeps the goal it had.
+      next = next.map((item) => item.id === task.id ? { ...item, reworks: item.reworks!.map((entry, index, all) => index === all.length - 1 ? { ...entry, goal: task.goal } : entry) } : item);
+    } else if (args.motivoReproceso || args.quePasoReproceso) {
+      throw new PulsoError("El motivo de reproceso va con estado «en_reproceso».");
+    } else if (args.estado === "cuello_de_botella" || reported) {
       const current = bottleneckOf(task) ?? emptyReport;
       next = markBottleneck(next, task.id, {
         cause: args.motivoCuello ?? current.cause, note: args.quePasoCuello ?? current.note, lost: args.minutosPerdidos ?? current.lost,

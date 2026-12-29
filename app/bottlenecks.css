@@ -12,8 +12,15 @@
 .bottleneck-causes .link-button, .bottleneck-facts .link-button { font-size: inherit; text-align: left; }
 .bottleneck-facts { display: grid; gap: 6px; padding: 0 19px; color: #414860; font-size: .8125rem; overflow-wrap: anywhere; }
 @media (max-width: 560px) {
-  .task-status.bottleneck { white-space: normal; line-height: 1.2; }
+  .task-status.bottleneck, .task-status.rework { white-space: normal; line-height: 1.2; }
   .bottleneck-causes, .bottleneck-facts { padding-inline: 12px; }
   .bottleneck-cause { grid-template-columns: minmax(0, 1fr) auto; }
   .bottleneck-cause .balance-track { grid-column: 1 / -1; grid-row: 2; height: 14px; }
 }
+
+/* Rework */
+.task-status.rework, .quality-badge.rework.open { background: #e2f1fb; color: #0b5c8a; }
+.quality-badge.rework { background: #f0f2f7; color: #596278; }
+.rework-history { padding: 9px 12px; border-radius: 8px; background: #f7f7fc; color: #414860; font-size: .8125rem; overflow-wrap: anywhere; }
+.rework-history ol { display: grid; gap: 6px; margin: 5px 0 0; padding-left: 18px; }
+.rework-history small { display: block; color: var(--muted); font-size: .75rem; }
