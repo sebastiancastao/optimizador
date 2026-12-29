@@ -37,7 +37,11 @@ export type DayState = {
 
 export function dayState(checkins: Checkin[], date: string): DayState {
   const start = fromLocalTime(date);
-  const mine = checkins.filter(({ at }) => at >= start && at < start + DAY).sort((a, b) => a.at - b.at);
+  return averageState(checkins.filter(({ at }) => at >= start && at < start + DAY).sort((a, b) => a.at - b.at));
+}
+
+/** One state from several records, oldest first: what you said weighs more than the camera, and the last sleep wins. */
+export function averageState(mine: Checkin[]): DayState {
   const average = (key: "mood" | "energy" | "stress" | "body") => {
     let sum = 0;
     let weights = 0;
@@ -118,7 +122,7 @@ function stretches(tasks: Task[], date: string, now: number): Session[] {
   return joined;
 }
 
-const isHabit = (task: Task) => habitOf(task) !== null || task.category === "personal";
+export const isHabit = (task: Task) => habitOf(task) !== null || task.category === "personal";
 /** Minutes of work in a day, without habits; time on two tasks at once counts once. */
 export const workMinutes = (tasks: Task[], date: string, now: number) =>
   stretches(tasks.filter((task) => !isHabit(task)), date, now).reduce((sum, { start, end }) => sum + (end - start) / minute, 0);

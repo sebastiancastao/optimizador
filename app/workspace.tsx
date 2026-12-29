@@ -50,6 +50,7 @@ import {
   subtaskProgress, type Task, type TaskFields, taskMeta, tasksToPause, timeAfter, timerLabel, trackTask, type WorkspaceData, type WorkspaceSettings,
 } from "./tasks";
 import { pointsBalance, systemIndex, wellbeingPayload, wellbeingPoints } from "./wellbeing";
+import { historyPayload } from "./wellbeing-history";
 import WellbeingView, { CheckinForm, pendingReading, SystemIndexCard } from "./wellbeing-view";
 
 const initialTime = Date.UTC(2026, 10, 25, 15);
@@ -644,7 +645,7 @@ export default function Workspace() {
   return (
     <ClientsContext.Provider value={registry}>
     <AnalysisContextText.Provider value={analysisContext}>
-    <WellbeingSummary.Provider value={() => wellbeing ? wellbeingPayload(tasks, wellbeing, now) : null}>
+    <WellbeingSummary.Provider value={() => wellbeing ? { ...wellbeingPayload(tasks, wellbeing, now), ...historyPayload(tasks, checkins, live(wellbeing, "memories"), now) } : null}>
     <div className="workspace">
       <aside className="sidebar">
         <a href="#resumen" className="brand" aria-label="Pulso, ir al resumen">

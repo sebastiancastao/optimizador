@@ -20,6 +20,7 @@ import {
 } from "../app/tasks";
 
 import { pointsBalance, wellbeingPayload, wellbeingPoints } from "../app/wellbeing";
+import { historyPayload } from "../app/wellbeing-history";
 
 type Env = Record<string, string | undefined>;
 const minute = 60_000;
@@ -429,6 +430,7 @@ export function createServer(env: Env) {
     return {
       ...(registered ? { guardado: true } : {}),
       ...wellbeingPayload(current.tasks, wellbeing, now, systemFindings(current.tasks, now, checkins)),
+      ...historyPayload(current.tasks, checkins, live(wellbeing, "memories"), now),
       puntos: { disponibles: balance.available, porTareas: balance.fromTasks, porBienestar: balance.fromWellbeing, canjeados: balance.spent },
     };
   }));

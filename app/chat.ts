@@ -6,6 +6,7 @@ import {
   clientOf, dayKey, elapsed, fromLocalTime, newTask, setFinishTime, setTaskStatus, statusOf, type Task, type TaskFields, trackTask,
 } from "./tasks";
 import { pointsBalance, wellbeingPayload, wellbeingPoints } from "./wellbeing";
+import { historyPayload } from "./wellbeing-history";
 
 const minute = 60_000;
 
@@ -42,7 +43,7 @@ export function chatPayload(messages: ChatMessage[], tasks: Task[], wellbeing: W
   return {
     fecha, momento, resumen, tareas,
     contextoDelUsuario: context || null,
-    bienestar: wellbeingPayload(tasks, wellbeing, now),
+    bienestar: { ...wellbeingPayload(tasks, wellbeing, now), ...historyPayload(tasks, checkins, live(wellbeing, "memories"), now) },
     patrones: patternsPayload(findings),
     puntosDisponibles: pointsBalance(tasks, wellbeing, wellbeingPoints(tasks, checkins, now)).available,
     mensajes: messages.slice(-SENT_MESSAGES).map(({ from, text }) => ({ de: from === "user" ? "usuario" : "pulso", texto: text.slice(0, 2000) })),

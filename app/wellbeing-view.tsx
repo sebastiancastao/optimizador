@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowRight, Bell, Brain, Camera, HeartPulse, Loader2, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { type Checkin, type CheckinFields, live, memoryAreaLabels, type Wellbeing, wellbeingLimits } from "./checkins";
 import type { Companion } from "./companion";
 import { dayWord, shiftDay } from "./day";
@@ -9,6 +9,7 @@ import { clockTime, dayKey, goalLabel, type Task } from "./tasks";
 import {
   bodyWords, dayState, dimensionLabels, energyWords, leverage, moodWords, stressWords, type SystemIndex, systemIndex,
 } from "./wellbeing";
+import WellbeingHistory from "./wellbeing-history-view";
 
 const scales = [
   { key: "mood", label: "Ánimo", words: moodWords }, { key: "energy", label: "Energía", words: energyWords },
@@ -169,8 +170,8 @@ export default function WellbeingView({ tasks, wellbeing, index, now, companion,
   tasks: Task[]; wellbeing: Wellbeing | undefined; index: SystemIndex; now: number; companion: Companion; open: (id: string) => void;
   saveCheckin: (fields: CheckinFields, reading?: Checkin) => void; forget: (kind: "checkins" | "memories", id: string) => void;
 }) {
-  const checkins = live(wellbeing, "checkins");
-  const memories = live(wellbeing, "memories");
+  const checkins = useMemo(() => live(wellbeing, "checkins"), [wellbeing]);
+  const memories = useMemo(() => live(wellbeing, "memories"), [wellbeing]);
   const today = dayKey(now);
   const reading = pendingReading(checkins, now);
   const todays = checkins.filter(({ at }) => dayKey(at) === today).reverse();
@@ -178,6 +179,7 @@ export default function WellbeingView({ tasks, wellbeing, index, now, companion,
     <div className="wellbeing">
       <SystemIndexCard index={index} tasks={tasks} now={now} open={open} />
       <CheckinForm key={reading?.id ?? "new"} reading={reading} askSleep={dayState(checkins, today).sleep === null} save={saveCheckin} />
+      <WellbeingHistory tasks={tasks} checkins={checkins} memories={memories} now={now} />
       <SensorCard companion={companion} last={checkins.filter(({ raw }) => raw).at(-1)} now={now} />
       <WeekTable tasks={tasks} checkins={checkins} now={now} />
       {todays.length > 0 && (
