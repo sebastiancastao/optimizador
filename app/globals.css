@@ -426,6 +426,9 @@ h1, h2, h3, p { margin: 0; }
 .block-toggle strong { font-size: .875rem; font-weight: 700; overflow-wrap: anywhere; }
 .block-toggle small { color: var(--muted); font-size: .75rem; }
 .task-table tr.in-block td:first-child { padding-left: 38px; }
+.finished-blocks { border-top: 1px solid var(--border); }
+.finished-blocks h3 { margin: 0; padding: 6px 19px; }
+.finished-blocks h3 .block-toggle { width: 100%; }
 .block-select { position: relative; display: inline-grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: #7a8399; }
 .block-select:hover, .block-select.active { background: #f0efff; color: var(--brand-dark); }
 .block-select:focus-within { outline: 2px solid #5957e6; outline-offset: 1px; }

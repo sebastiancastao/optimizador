@@ -2,7 +2,7 @@
 
 import {
   Activity, Bot, Building2, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
-  Clock3, Copy, FileText, Flag, Gift, HeartPulse, Layers, LayoutGrid, ListChecks, Lock, Mail, MoreHorizontal,
+  Clock3, Compass, Copy, Dumbbell, FileText, Flag, Gift, HeartPulse, Layers, LayoutGrid, ListChecks, Lock, Mail, MoreHorizontal,
   Pause, Pencil, Play, Plus, RotateCcw, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, Waypoints, X, Zap,
 } from "lucide-react";
 import { type DragEvent, type FormEvent, Fragment, type HTMLAttributes, type KeyboardEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -34,18 +34,21 @@ import { DayNav, DayOverview, type DayScope } from "./day-nav";
 import { dayOrder, moveInOrder } from "./day-order";
 import { dayPlan } from "./day-plan";
 import DayPlanCard, { DayOrderCard } from "./day-plan-card";
+import FitnessView from "./fitness-view";
 import HandwritingReader from "./handwriting-reader";
 import ParallelTimeline from "./parallel-timeline";
 import { systemFindings } from "./patterns";
+import { livePlans, type PlanKind, type Plans, putPlan, removePlan } from "./plans";
 import PrizesView from "./prizes-view";
 import { type QualityLinks, qualityLinks, type QualityOption, qualityOptions, qualityState, qualityTaskFields, reviewOf } from "./quality";
 import QualityPanel from "./quality-dialog";
 import { RewardBadge, RewardField, Rewards } from "./reward-ui";
 import { REWARD_POINTS, rewardReason } from "./rewards";
+import StrategyView from "./strategy-view";
 import SystemInsights from "./system-insights";
 import SystemView from "./system-view";
 import { BlockForm, BlockRow, BlockSelect, MoveButtons, type Steps } from "./task-blocks";
-import { addBlock, arrange, blocksOf, blockWith, changeBlock, type DropPlace, type LayoutItem, layoutLimits, placeItem, type TaskBlock, ungroup } from "./task-layout";
+import { addBlock, arrange, blocksOf, blockWith, changeBlock, type DropPlace, finishedBlocks, type LayoutItem, layoutLimits, placeItem, type TaskBlock, ungroup } from "./task-layout";
 import {
   agentPrompt, bottleneckOf, type BottleneckReport, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientOf, clockTime, dayKey, durationLabel, elapsed,
   emptyReport, type Execution, fromLocalTime, fullDate, goalLabel, isAgentTask, isExampleTask, markBottleneck, newSubtask, newTask, type Opportunity,
@@ -65,7 +68,9 @@ const navigation = [
   { id: "resumen", label: "Resumen", icon: LayoutGrid },
   { id: "tareas", label: "Mis tareas", icon: ListChecks },
   { id: "sistema", label: "Mi sistema", icon: Waypoints },
+  { id: "estrategia", label: "Estrategia", icon: Compass },
   { id: "bienestar", label: "Bienestar", icon: HeartPulse },
+  { id: "fitness", label: "Fitness", icon: Dumbbell },
   { id: "recompensas", label: "Recompensas", icon: Gift },
   { id: "clientes", label: "Clientes", icon: Building2 },
   { id: "paralelo", label: "En paralelo", icon: ChartNoAxesGantt },
@@ -291,6 +296,15 @@ export default function Workspace() {
     updateSettings((settings) => ({ ...settings, wellbeing: change(settings.wellbeing) }));
   const forget = (kind: WellbeingKind, id: string) => updateWellbeing((current) => removeRecord(current, kind, id, Date.now()));
   const putCheckin = (checkin: Checkin) => updateWellbeing((current) => putRecord(current, "checkins", checkin));
+
+  const updatePlans = (change: (plans: Plans | undefined) => Plans | undefined) => updateSettings((settings) => ({ ...settings, plans: change(settings.plans) }));
+  function dropPlan(kind: PlanKind, id: string, message: string) {
+    const record = livePlans(latestData().settings?.plans, kind).find((item) => item.id === id);
+    if (!record) return;
+    updatePlans((plans) => removePlan(plans, kind, id, Date.now()));
+    // Newer than the tombstone, so it comes back on every device.
+    setToast(message, { label: "Deshacer", run: () => updatePlans((plans) => putPlan(plans, kind, { ...record, updatedAt: Math.max(Date.now(), record.updatedAt) + 2 })) });
+  }
 
   /** Saves how you are. Answering a camera reading corrects it, and keeps the estimate to calibrate the next ones. */
   function saveCheckin(fields: CheckinFields, reading?: Checkin) {
@@ -591,6 +605,7 @@ export default function Workspace() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const bonus = useMemo(() => wellbeingPoints(tasks, checkins, now), [tasks, checkins, patternClock]);
   const wellbeing = data.settings?.wellbeing;
+  const plans = data.settings?.plans;
   const index = systemIndex(tasks, checkins, dayKey(now), now);
   const reading = pendingReading(checkins, now);
   const companion = useCompanion(tasks, checkins, now, putCheckin);
@@ -661,6 +676,8 @@ export default function Workspace() {
     resumen: "Organiza tu tiempo y descubre qué puedes delegar a la IA.",
     tareas: "Registra lo que haces y fija una hora meta para terminar.",
     sistema: "Mira cómo se mueven entre sí tu cuerpo, tu mente, tu trabajo y tu calidad.",
+    estrategia: "Decide a mediano y largo plazo con teoría de juegos, simulaciones y tu propio ritmo.",
+    fitness: "Anota tus medidas y mira cómo cambian junto con tu ejercicio, tu energía y tu trabajo.",
     bienestar: "Tu cuerpo, tu mente y tu trabajo son un solo sistema. Mira cómo se afectan.",
     recompensas: "Cambia tus puntos por cosas que disfrutas.",
     clientes: "Distingue a tus clientes por color y revisa sus tareas en un solo lugar.",
@@ -761,7 +778,16 @@ export default function Workspace() {
             </div>
           )}
           {view === "sistema" && <SystemView tasks={tasks} checkins={checkins} memories={live(wellbeing, "memories")} findings={findings} context={analysisContext} now={now}
-            open={openTask} add={addSuggested} createQuality={createQualityTask} />}
+            open={openTask} add={addSuggested} createQuality={createQualityTask} analyses={livePlans(plans, "analyses")} removeAnalysis={(id) => dropPlan("analyses", id, "Análisis eliminado.")} />}
+          {view === "estrategia" && <StrategyView tasks={tasks} plans={plans} now={now} add={addSuggested}
+            saveStrategy={(strategy) => { updatePlans((current) => putPlan(current, "strategies", strategy)); setToast("Estrategia guardada."); }}
+            saveProgress={(progress) => { updatePlans((current) => putPlan(current, "progress", progress)); setToast("Avance guardado. La simulación ya parte de ahí."); }}
+            remove={(kind, id) => dropPlan(kind, id, kind === "strategies" ? "Estrategia eliminada." : "Avance eliminado.")} />}
+          {view === "fitness" && <FitnessView tasks={tasks} plans={plans} findings={findings} now={now}
+            saveMeasure={(measure) => { updatePlans((current) => putPlan(current, "measures", measure)); setToast("Medidas guardadas."); }}
+            saveProfile={(profile) => { updatePlans((current) => putPlan(current, "profile", profile)); setToast("Perfil guardado."); }}
+            remove={(id) => dropPlan("measures", id, "Medidas eliminadas.")}
+            addExercise={() => setOverlay({ kind: "task", draft: { title: "Ejercicio", category: "personal", effort: 45 } })} />}
           {view === "bienestar" && <WellbeingView tasks={tasks} wellbeing={wellbeing} index={index} now={now} companion={companion} open={openTask}
             saveCheckin={saveCheckin} forget={forget} />}
           {view === "recompensas" && <PrizesView wellbeing={wellbeing} balance={pointsBalance(tasks, wellbeing, bonus)} bonus={bonus} now={now}
@@ -1050,17 +1076,23 @@ function TaskList({ tasks: allTasks, linkable, now, filter, setFilter, edit, tra
   // The finished tasks are a history: they are listed by date, without blocks.
   const arranged = filter === "done" ? undefined : layout;
   const blocks = layout ? blocksOf(layout.items) : [];
+  // A block with every task finished leaves the list for its own section; it comes back if one is reopened or added.
+  // It is judged by all its tasks, not only those of the day or client shown.
+  const finished = layout ? finishedBlocks(layout.items, linkable) : [];
+  const finishedIds = new Set(finished.map(({ id }) => id));
+  const [finishedToggled, setFinishedToggled] = useState<boolean | null>(null);
+  const showFinished = finishedToggled ?? filter === "done";
   const moveTo = (id: string, target: string, where: DropPlace) => {
     const items = arranged && placeItem(arranged.items, id, target, where);
     if (items) arranged.save(items);
   };
-  type Entry = { task: Task; parent?: TaskBlock; steps?: Steps } | { block: TaskBlock; tasks: Task[]; steps: Steps };
+  type Entry = { task: Task; parent?: TaskBlock; steps?: Steps } | { block: TaskBlock; tasks: Task[]; steps?: Steps };
   const entries: Entry[] = [];
   if (arranged) {
     const shown = new Map(visible.map((task) => [task.id, task]));
     const shownIn = (block: TaskBlock) => block.taskIds.filter((id) => shown.has(id));
     // Empty blocks stay in sight to be filled, except while looking at one client.
-    const top = arranged.items.filter((item) => typeof item === "string" ? shown.has(item) : !clientFilter || shownIn(item).length > 0);
+    const top = arranged.items.filter((item) => typeof item === "string" ? shown.has(item) : !finishedIds.has(item.id) && (!clientFilter || shownIn(item).length > 0));
     const ids = top.map((item) => typeof item === "string" ? item : item.id);
     top.forEach((item, index) => {
       const id = ids[index];
@@ -1083,7 +1115,13 @@ function TaskList({ tasks: allTasks, linkable, now, filter, setFilter, edit, tra
       }));
     });
     entries.push(...visible.filter((task) => task.finishedAt !== null && !blockWith(arranged.items, task.id)).map((task) => ({ task })));
-  } else entries.push(...visible.map((task) => ({ task })));
+  } else {
+    const inFinished = new Set(finished.flatMap((block) => block.taskIds));
+    entries.push(...visible.filter((task) => !inFinished.has(task.id)).map((task) => ({ task })));
+  }
+  const finishedGroups = finished.map((block) => ({ block, tasks: tasks.filter((task) => block.taskIds.includes(task.id)) })).filter((group) => group.tasks.length > 0);
+  const finishedEntries = finishedGroups.flatMap(({ block, tasks: members }): Entry[] =>
+    [{ block, tasks: members }, ...(block.collapsed ? [] : members.map((task) => ({ task, parent: block })))]);
 
   /** Where a drop would land: by the half of the row under the pointer; the heading of a block takes tasks in. */
   function dropPlace(event: DragEvent<HTMLTableRowElement>, block: boolean): DropPlace {
@@ -1115,6 +1153,88 @@ function TaskList({ tasks: allTasks, linkable, now, filter, setFilter, edit, tra
   const options = [
     { id: "all", label: "Todas" }, { id: "open", label: "Pendientes" }, { id: "done", label: "Terminadas" },
   ] as const;
+  const table = (rows: Entry[]) => (
+    <table className="task-table">
+      <thead><tr><th scope="col">Tarea</th><th scope="col">Hora meta</th><th scope="col">Estado</th><th scope="col"><span className="sr-only">Acciones</span></th></tr></thead>
+      <tbody>{rows.map((entry) => {
+        if ("block" in entry) {
+          const { block } = entry;
+          return (
+            <BlockRow key={block.id} block={block} tasks={entry.tasks} steps={entry.steps} className={dragClass(block.id)} drag={entry.steps && dragProps(block.id, true)}
+              toggle={() => layout!.change(block.id, { collapsed: !block.collapsed })} rename={(name) => layout!.change(block.id, { name })}
+              remove={() => layout!.save(ungroup(layout!.items, block.id), "Bloque deshecho. Sus tareas siguen en la lista.")} />
+          );
+        }
+        const { task, parent, steps } = entry;
+        const Icon = categoryIcons[task.category];
+        const status = statusOf(task);
+        const overdue = task.goal !== null && (task.finishedAt ?? now) > task.goal;
+        const progress = subtaskProgress(task);
+        const open = expanded.has(task.id) && progress.total > 0;
+        const panelId = "subtasks-" + task.id;
+        const client = clientOf(task);
+        const quality = qualityState(task, links);
+        const position = shownMovable.indexOf(task.id);
+        const movable = arranged ? steps !== undefined : position >= 0;
+        const rowClass = [open ? "expanded" : "", client ? "has-client" : "", parent ? "in-block" : "", movable ? dragClass(task.id) : ""].filter(Boolean).join(" ");
+        return (
+          <Fragment key={task.id}>
+            <tr className={rowClass} style={client ? clientStyle(clientInfo(client, registry).color) : undefined} draggable={movable}
+              {...(movable ? dragProps(task.id) : {})}>
+              <td>
+                <div className="task-cell">
+                  {arranged && picked && steps && <input type="checkbox" className="block-pick" aria-label={"Incluir " + task.title + " en el bloque"}
+                    checked={picked.includes(task.id)} onChange={() => pick(task.id)} />}
+                  {arranged && !picked && steps && <MoveButtons name={task.title} {...steps} />}
+                  {ordering && filter !== "done" && shownMovable.length > 1 && task.finishedAt === null && (
+                    movable ? (
+                      <MoveButtons name={task.title} up={position > 0 ? () => moveNext(task.id, shownMovable[position - 1]) : undefined}
+                        down={position < shownMovable.length - 1 ? () => moveNext(task.id, shownMovable[position + 1]) : undefined} />
+                    ) : <span className="row-order fixed" title={ordering.sequence.includes(task.id) ? "Tiene hora fija: cambia su hora para moverla" : "Ya está en marcha"}>
+                      {ordering.sequence.includes(task.id) ? <Lock size={12} aria-hidden="true" /> : null}
+                    </span>
+                  )}
+                  <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong>
+                    <TaskSubtitle task={task}><LinkBadges task={task} tasks={linkable} /><ReworkBadge task={task} /><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle></span></button>
+                  {progress.total > 0 && (
+                    <button className={"subtask-toggle" + (progress.done === progress.total ? " complete" : "")} aria-expanded={open} aria-controls={open ? panelId : undefined}
+                      title={open ? "Ocultar subtareas" : "Ver subtareas"} aria-label={progress.done + " de " + progress.total + " subtareas completadas. " + (open ? "Ocultar" : "Ver") + " subtareas de " + task.title}
+                      onClick={() => toggleExpanded(task.id)}>
+                      <ListChecks size={13} aria-hidden="true" />{progress.done}/{progress.total}{open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+                    </button>
+                  )}
+                  {arranged && !picked && steps && <BlockSelect task={task} blocks={blocks.filter(({ id }) => !finishedIds.has(id))} finished={finished} current={parent} create={() => setPicked([task.id])}
+                    move={(blockId) => blockId ? moveTo(task.id, blockId, "into") : parent && moveTo(task.id, parent.id, "after")} />}
+                </div>
+              </td>
+              <td className={"table-goal" + (overdue ? " overdue" : "")}><span><Clock3 size={14} aria-hidden="true" />{goalLabel(task.goal, now)}</span></td>
+              <td><StatusSelect task={task} onChange={(next) => changeStatus(task.id, next)} /><BottleneckButton task={task} report={() => reportBottleneck(task.id)} /></td>
+              <td>
+                <div className="row-actions">
+                  {status === "done" && (quality.kind === "unreviewed" ? (
+                    <button className="icon-button row-review" title="Crear revisión" aria-label={"Crear revisión de " + task.title} onClick={() => quickReview(task.id)}><ShieldAlert size={16} /></button>
+                  ) : !task.quality && (
+                    <button className="icon-button row-quality" title="Mejorar la calidad" aria-label={"Mejorar la calidad de " + task.title} onClick={() => openQuality(task.id)}><ShieldCheck size={16} /></button>
+                  ))}
+                  {status !== "done" &&
+                    <button className={"icon-button row-track " + (status === "running" ? "running" : "")} title={status === "running" ? "Pausar tarea" : status === "paused" ? "Reanudar tarea" : "Iniciar tarea"} aria-label={(status === "running" ? "Pausar " : status === "paused" ? "Reanudar " : "Iniciar ") + task.title} onClick={() => track(task.id, status === "running" ? "pause" : "start")}>
+                      {status === "running" ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+                    </button>}
+                  <button className="icon-button row-edit" title="Editar tarea" aria-label={"Editar " + task.title} onClick={() => edit(task.id)}><Pencil size={15} /></button>
+                  <button className="icon-button row-delete" title="Eliminar tarea" aria-label={"Eliminar " + task.title} onClick={() => remove(task.id)}><Trash2 size={16} /></button>
+                </div>
+              </td>
+            </tr>
+            {open && (
+              <tr className="subtask-row" id={panelId}>
+                <td colSpan={4}><SubtaskChecklist task={task} update={(change) => updateSubtasks(task.id, change)} /></td>
+              </tr>
+            )}
+          </Fragment>
+        );
+      })}</tbody>
+    </table>
+  );
   return (
     <section className="task-card card" aria-labelledby="task-heading">
       <div className="task-card-heading">
@@ -1153,89 +1273,19 @@ function TaskList({ tasks: allTasks, linkable, now, filter, setFilter, edit, tra
           {hasUnassigned && <button aria-pressed={clientFilter === NO_CLIENT} onClick={() => setClientFilter(clientFilter === NO_CLIENT ? "" : NO_CLIENT)}>Sin cliente</button>}
         </div>
       )}
-      {entries.length === 0 ? (
+      {entries.length === 0 ? !(filter !== "open" && finishedGroups.length > 0) && (
         <div className="empty-list"><ListChecks size={25} /><p>{filter === "done" ? "Todavía no has terminado tareas" + (filterName ? " de este cliente." : ".") : filter === "open" ? "No tienes tareas pendientes" + (filterName ? " de este cliente." : ".") : filterName ? "Este cliente aún no tiene tareas." : emptyText ?? "Añade tu primera tarea para empezar."}</p>{filter !== "done" && <button className="button secondary" onClick={add}><Plus size={16} />Añadir tarea</button>}</div>
       ) : (
-        <table className="task-table">
-          <thead><tr><th scope="col">Tarea</th><th scope="col">Hora meta</th><th scope="col">Estado</th><th scope="col"><span className="sr-only">Acciones</span></th></tr></thead>
-          <tbody>{entries.map((entry) => {
-            if ("block" in entry) {
-              const { block } = entry;
-              return (
-                <BlockRow key={block.id} block={block} tasks={entry.tasks} steps={entry.steps} className={dragClass(block.id)} drag={dragProps(block.id, true)}
-                  toggle={() => layout!.change(block.id, { collapsed: !block.collapsed })} rename={(name) => layout!.change(block.id, { name })}
-                  remove={() => layout!.save(ungroup(layout!.items, block.id), "Bloque deshecho. Sus tareas siguen en la lista.")} />
-              );
-            }
-            const { task, parent, steps } = entry;
-            const Icon = categoryIcons[task.category];
-            const status = statusOf(task);
-            const overdue = task.goal !== null && (task.finishedAt ?? now) > task.goal;
-            const progress = subtaskProgress(task);
-            const open = expanded.has(task.id) && progress.total > 0;
-            const panelId = "subtasks-" + task.id;
-            const client = clientOf(task);
-            const quality = qualityState(task, links);
-            const position = shownMovable.indexOf(task.id);
-            const movable = arranged ? steps !== undefined : position >= 0;
-            const rowClass = [open ? "expanded" : "", client ? "has-client" : "", parent ? "in-block" : "", movable ? dragClass(task.id) : ""].filter(Boolean).join(" ");
-            return (
-              <Fragment key={task.id}>
-                <tr className={rowClass} style={client ? clientStyle(clientInfo(client, registry).color) : undefined} draggable={movable}
-                  {...(movable ? dragProps(task.id) : {})}>
-                  <td>
-                    <div className="task-cell">
-                      {arranged && picked && steps && <input type="checkbox" className="block-pick" aria-label={"Incluir " + task.title + " en el bloque"}
-                        checked={picked.includes(task.id)} onChange={() => pick(task.id)} />}
-                      {arranged && !picked && steps && <MoveButtons name={task.title} {...steps} />}
-                      {ordering && filter !== "done" && shownMovable.length > 1 && task.finishedAt === null && (
-                        movable ? (
-                          <MoveButtons name={task.title} up={position > 0 ? () => moveNext(task.id, shownMovable[position - 1]) : undefined}
-                            down={position < shownMovable.length - 1 ? () => moveNext(task.id, shownMovable[position + 1]) : undefined} />
-                        ) : <span className="row-order fixed" title={ordering.sequence.includes(task.id) ? "Tiene hora fija: cambia su hora para moverla" : "Ya está en marcha"}>
-                          {ordering.sequence.includes(task.id) ? <Lock size={12} aria-hidden="true" /> : null}
-                        </span>
-                      )}
-                      <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong>
-                        <TaskSubtitle task={task}><LinkBadges task={task} tasks={linkable} /><ReworkBadge task={task} /><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle></span></button>
-                      {progress.total > 0 && (
-                        <button className={"subtask-toggle" + (progress.done === progress.total ? " complete" : "")} aria-expanded={open} aria-controls={open ? panelId : undefined}
-                          title={open ? "Ocultar subtareas" : "Ver subtareas"} aria-label={progress.done + " de " + progress.total + " subtareas completadas. " + (open ? "Ocultar" : "Ver") + " subtareas de " + task.title}
-                          onClick={() => toggleExpanded(task.id)}>
-                          <ListChecks size={13} aria-hidden="true" />{progress.done}/{progress.total}{open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
-                        </button>
-                      )}
-                      {arranged && !picked && steps && <BlockSelect task={task} blocks={blocks} current={parent} create={() => setPicked([task.id])}
-                        move={(blockId) => blockId ? moveTo(task.id, blockId, "into") : parent && moveTo(task.id, parent.id, "after")} />}
-                    </div>
-                  </td>
-                  <td className={"table-goal" + (overdue ? " overdue" : "")}><span><Clock3 size={14} aria-hidden="true" />{goalLabel(task.goal, now)}</span></td>
-                  <td><StatusSelect task={task} onChange={(next) => changeStatus(task.id, next)} /><BottleneckButton task={task} report={() => reportBottleneck(task.id)} /></td>
-                  <td>
-                    <div className="row-actions">
-                      {status === "done" && (quality.kind === "unreviewed" ? (
-                        <button className="icon-button row-review" title="Crear revisión" aria-label={"Crear revisión de " + task.title} onClick={() => quickReview(task.id)}><ShieldAlert size={16} /></button>
-                      ) : !task.quality && (
-                        <button className="icon-button row-quality" title="Mejorar la calidad" aria-label={"Mejorar la calidad de " + task.title} onClick={() => openQuality(task.id)}><ShieldCheck size={16} /></button>
-                      ))}
-                      {status !== "done" &&
-                        <button className={"icon-button row-track " + (status === "running" ? "running" : "")} title={status === "running" ? "Pausar tarea" : status === "paused" ? "Reanudar tarea" : "Iniciar tarea"} aria-label={(status === "running" ? "Pausar " : status === "paused" ? "Reanudar " : "Iniciar ") + task.title} onClick={() => track(task.id, status === "running" ? "pause" : "start")}>
-                          {status === "running" ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
-                        </button>}
-                      <button className="icon-button row-edit" title="Editar tarea" aria-label={"Editar " + task.title} onClick={() => edit(task.id)}><Pencil size={15} /></button>
-                      <button className="icon-button row-delete" title="Eliminar tarea" aria-label={"Eliminar " + task.title} onClick={() => remove(task.id)}><Trash2 size={16} /></button>
-                    </div>
-                  </td>
-                </tr>
-                {open && (
-                  <tr className="subtask-row" id={panelId}>
-                    <td colSpan={4}><SubtaskChecklist task={task} update={(change) => updateSubtasks(task.id, change)} /></td>
-                  </tr>
-                )}
-              </Fragment>
-            );
-          })}</tbody>
-        </table>
+        table(entries)
+      )}
+      {finishedGroups.length > 0 && (
+        <div className="finished-blocks">
+          <h3><button className="block-toggle" aria-expanded={showFinished} onClick={() => setFinishedToggled(!showFinished)}>
+            {showFinished ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+            <strong>Bloques terminados</strong><small>{finishedGroups.length}</small>
+          </button></h3>
+          {showFinished && table(finishedEntries)}
+        </div>
       )}
     </section>
   );

@@ -1,3 +1,4 @@
+import { type Plans, plansFrom } from "./plans";
 import { type Wellbeing, wellbeingFrom } from "./checkins";
 import { type ClientRegistry, registryFrom } from "./clients";
 import { layoutFrom, type TaskLayout } from "./task-layout";
@@ -122,10 +123,10 @@ export const DAY_ORDER_DAYS = 31;
 export const DAY_ORDER_TASKS = 100;
 const dayKeyPattern = /^\d{4}-\d{2}-\d{2}$/;
 const orderIdPattern = /^[A-Za-z0-9-]{1,64}$/;
-/** clients: the saved clients and their colors; see clients.ts. dayOrders: by day (YYYY-MM-DD). wellbeing: see checkins.ts. taskLayout: see task-layout.ts. */
+/** clients: the saved clients and their colors; see clients.ts. dayOrders: by day (YYYY-MM-DD). wellbeing: see checkins.ts. taskLayout: see task-layout.ts. plans: see plans.ts. */
 export type WorkspaceSettings = {
   clientTargets: ClientTargets; clients?: ClientRegistry; context?: AnalysisContext; dayOrders?: Record<string, DayOrderChoice>;
-  wellbeing?: Wellbeing; taskLayout?: TaskLayout; changedAt: number;
+  wellbeing?: Wellbeing; taskLayout?: TaskLayout; plans?: Plans; changedAt: number;
 };
 
 export function contextFrom(value: unknown): AnalysisContext | undefined {
@@ -152,12 +153,13 @@ export type WorkspaceData = { version: 1; tasks: Task[]; cloud?: CloudState; set
 
 export function settingsFrom(value: unknown): WorkspaceSettings | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { clientTargets, changedAt, clients, context, dayOrders, wellbeing, taskLayout } = value as Partial<WorkspaceSettings>;
+  const { clientTargets, changedAt, clients, context, dayOrders, wellbeing, taskLayout, plans } = value as Partial<WorkspaceSettings>;
   if (typeof changedAt !== "number" || !clientTargets || typeof clientTargets !== "object" || Array.isArray(clientTargets)) return undefined;
   const analysisContext = contextFrom(context);
   const orders = dayOrdersFrom(dayOrders);
   const states = wellbeingFrom(wellbeing);
   const layout = layoutFrom(taskLayout);
+  const saved = plansFrom(plans);
   return {
     changedAt,
     clients: registryFrom(clients),
@@ -165,6 +167,7 @@ export function settingsFrom(value: unknown): WorkspaceSettings | undefined {
     ...(orders ? { dayOrders: orders } : {}),
     ...(states ? { wellbeing: states } : {}),
     ...(layout ? { taskLayout: layout } : {}),
+    ...(saved ? { plans: saved } : {}),
     clientTargets: Object.fromEntries(Object.entries(clientTargets)
       .filter(([, weight]) => typeof weight === "number" && Number.isFinite(weight) && weight >= 0 && weight <= 100)),
   };

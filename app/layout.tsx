@@ -15,6 +15,7 @@ import "./system-view.css";
 import "./bottlenecks.css";
 import "./projects.css";
 import "./wellbeing-history.css";
+import "./plans.css";
 
 export const metadata: Metadata = {
   title: "Pulso · Productividad personal",

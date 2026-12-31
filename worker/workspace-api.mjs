@@ -1,4 +1,5 @@
 import { layoutFrom, mergeLayout } from "./layout-data.mjs";
+import { mergePlans, plansFrom } from "./plans-data.mjs";
 import { mergeWellbeing, wellbeingFrom } from "./wellbeing-data.mjs";
 
 const bodyLimit = 2_000_000;
@@ -161,10 +162,11 @@ function settingsFrom(input) {
   const dayOrders = dayOrdersFrom(input.dayOrders);
   const wellbeing = wellbeingFrom(input.wellbeing);
   const taskLayout = layoutFrom(input.taskLayout);
+  const plans = plansFrom(input.plans);
   return {
     clientTargets: Object.fromEntries(entries.slice(0, 200)), clients: clientsFrom(input.clients), ...(context ? { context } : {}),
     ...(dayOrders ? { dayOrders } : {}), ...(wellbeing ? { wellbeing } : {}),
-    ...(taskLayout ? { taskLayout } : {}), changedAt: input.changedAt,
+    ...(taskLayout ? { taskLayout } : {}), ...(plans ? { plans } : {}), changedAt: input.changedAt,
   };
 }
 
@@ -211,6 +213,7 @@ function mergeSettings(current, incoming) {
   const dayOrders = limitDayOrders(Object.entries(orders));
   const wellbeing = mergeWellbeing(current.wellbeing, incoming.wellbeing);
   const taskLayout = mergeLayout(current.taskLayout, incoming.taskLayout);
+  const plans = mergePlans(current.plans, incoming.plans);
   return {
     clientTargets: newer ? incoming.clientTargets : current.clientTargets,
     clients: Object.fromEntries(limitClients(Object.entries(clients))),
@@ -218,6 +221,7 @@ function mergeSettings(current, incoming) {
     ...(dayOrders ? { dayOrders } : {}),
     ...(wellbeing ? { wellbeing } : {}),
     ...(taskLayout ? { taskLayout } : {}),
+    ...(plans ? { plans } : {}),
     changedAt: Math.max(current.changedAt, incoming.changedAt),
   };
 }

@@ -10,6 +10,8 @@ import {
   type Advice, advise, dynamics, dynamicsPayload, evidenceLabels, GOOD_SCORE, type Link, MODEL_DAYS, type Variable, type VariableId, variableLabels,
 } from "./dynamics";
 import { changeLabel, effectLabels, type Findings, patternsPayload } from "./patterns";
+import type { SavedAnalysis } from "./plans";
+import SavedAnalyses from "./saved-analyses-view";
 import { reworksPayload, reworkStats } from "./reworks";
 import { productivity } from "./productivity";
 import type { QualityOption } from "./quality";
@@ -66,9 +68,10 @@ const Verdict = ({ link }: { link: Link }) => (
   <small className={"dynamics-evidence " + link.evidence}>{evidenceLabels[link.evidence]}{link.evidence !== "definition" && " · " + link.days + (link.days === 1 ? " día" : " días")}</small>
 );
 
-export default function SystemView({ tasks: allTasks, checkins, memories, findings, context, now, open, add, createQuality }: {
+export default function SystemView({ tasks: allTasks, checkins, memories, findings, context, now, open, add, createQuality, analyses, removeAnalysis }: {
   tasks: Task[]; checkins: Checkin[]; memories: Memory[]; findings: Findings; context: string; now: number;
   open: (id: string) => void; add: (fields: TaskFields) => void; createQuality: (task: Task, option: QualityOption) => void;
+  analyses: SavedAnalysis[]; removeAnalysis: (id: string) => void;
 }) {
   const clock = Math.floor(now / (5 * minute));
   const tasks = useMemo(() => allTasks.filter((task) => !isExampleTask(task)), [allTasks]);
@@ -214,6 +217,8 @@ export default function SystemView({ tasks: allTasks, checkins, memories, findin
         build={() => ({ ...systemPayload(systemSample(recentTasks), recentTasks.length, "abiertas y terminadas en 30 días", now), modeloDinamico: dynamicsPayload(model), cuellosDeBotella: bottlenecksPayload(blocked), reprocesos: reworksPayload(redone), patrones: patternsPayload(findings) })}
         signature={JSON.stringify(recentTasks.map((task) => [task.id, task.title, statusKey(task), task.goal, task.effort, task.client]))}
         tasks={tasks} now={now} open={open} minutesLabel="Tiempo sugerido" empty={recentTasks.length ? undefined : "Añade tareas para analizar cómo se relacionan."} />
+
+      <SavedAnalyses analyses={analyses} add={add} openTitles={openTitles} remove={removeAnalysis} />
 
       <section className="card" aria-labelledby="known-heading">
         <h2 id="known-heading">Lo que Pulso sabe de ti</h2>

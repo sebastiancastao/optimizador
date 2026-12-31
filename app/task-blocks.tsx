@@ -19,7 +19,7 @@ export function MoveButtons({ name, up, down }: Steps & { name: string }) {
 
 /** The heading row of a block. tasks: those of the block that belong to this list. */
 export function BlockRow({ block, tasks, className, drag, steps, toggle, rename, remove }: {
-  block: TaskBlock; tasks: Task[]; className: string; drag: HTMLAttributes<HTMLTableRowElement>; steps: Steps;
+  block: TaskBlock; tasks: Task[]; className: string; /** Missing for a finished block, which is not moved. */ drag?: HTMLAttributes<HTMLTableRowElement>; steps?: Steps;
   toggle: () => void; rename: (name: string) => void; remove: () => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -35,10 +35,10 @@ export function BlockRow({ block, tasks, className, drag, steps, toggle, rename,
   }
 
   return (
-    <tr className={"block-row " + className} draggable={!editing} {...drag}>
+    <tr className={"block-row " + className} draggable={Boolean(drag) && !editing} {...drag}>
       <td colSpan={4}>
         <div className="block-heading">
-          <MoveButtons name={"el bloque " + block.name} {...steps} />
+          {steps && <MoveButtons name={"el bloque " + block.name} {...steps} />}
           {editing ? (
             <form className="block-name-form" onSubmit={save} onKeyDown={(event) => { if (event.key === "Escape") setEditing(false); }}>
               <input name="name" aria-label="Nombre del bloque" defaultValue={block.name} maxLength={layoutLimits.name} required autoFocus />
@@ -62,8 +62,8 @@ export function BlockRow({ block, tasks, className, drag, steps, toggle, rename,
 }
 
 /** Moves a task to a block without dragging, for the keyboard and touch screens. */
-export function BlockSelect({ task, blocks, current, move, create }: {
-  task: Task; blocks: TaskBlock[]; current?: TaskBlock; move: (blockId: string | null) => void; create: () => void;
+export function BlockSelect({ task, blocks, finished, current, move, create }: {
+  task: Task; blocks: TaskBlock[]; /** Adding a task to one of these makes it active again. */ finished: TaskBlock[]; current?: TaskBlock; move: (blockId: string | null) => void; create: () => void;
 }) {
   return (
     <span className={"block-select" + (current ? " active" : "")} title={current ? "En el bloque " + current.name : "Mover a un bloque"}>
@@ -72,6 +72,7 @@ export function BlockSelect({ task, blocks, current, move, create }: {
         onChange={(event) => event.target.value === "new" ? create() : move(event.target.value || null)}>
         <option value="">Sin bloque</option>
         {blocks.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+        {finished.length > 0 && <optgroup label="Bloques terminados">{finished.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}</optgroup>}
         <option value="new">Nuevo bloque…</option>
       </select>
     </span>

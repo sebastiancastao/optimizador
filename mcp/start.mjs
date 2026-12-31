@@ -12,7 +12,8 @@ for (const file of [".env.local", ".env"]) if (existsSync(file)) process.loadEnv
 
 const output = join(root, "dist", "mcp", "mcp", "server.js");
 const sources = [
-  join(root, "mcp", "server.ts"), join(root, "worker", "workspace-api.mjs"), join(root, "worker", "wellbeing-data.mjs"), join(root, "worker", "layout-data.mjs"),
+  join(root, "mcp", "server.ts"), join(root, "worker", "workspace-api.mjs"), join(root, "worker", "record-store.mjs"), join(root, "worker", "plans-data.mjs"),
+  join(root, "worker", "wellbeing-data.mjs"), join(root, "worker", "layout-data.mjs"),
   ...readdirSync(join(root, "app")).filter((name) => name.endsWith(".ts")).map((name) => join(root, "app", name)),
 ];
 const built = existsSync(output) ? statSync(output).mtimeMs : 0;

@@ -30,7 +30,7 @@ const assets = await Promise.all(files.filter((entry) => entry.isFile()).map(asy
 if (!assets.some(([path]) => path === "/index.html")) throw new Error("Missing Next.js export");
 
 // The APIs and the data rules they share are inlined into one module; their top-level names must not clash.
-const sources = await Promise.all(["wellbeing-data", "layout-data", "workspace-api", "ai-api"].map((name) => readFile("worker/" + name + ".mjs", "utf8")));
+const sources = await Promise.all(["record-store", "wellbeing-data", "plans-data", "layout-data", "workspace-api", "ai-api"].map((name) => readFile("worker/" + name + ".mjs", "utf8")));
 const api = sources.join("\n").replace(/^import .* from "\.\/[\w-]+\.mjs";\r?$/gm, "");
 const server = api + "\nconst assets = new Map(" + JSON.stringify(assets) + ");\n" + String.raw`
 export default {

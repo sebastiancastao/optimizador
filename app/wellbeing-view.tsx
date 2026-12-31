@@ -4,7 +4,8 @@ import { ArrowRight, Bell, Brain, Camera, HeartPulse, Loader2, Trash2 } from "lu
 import { useMemo, useState } from "react";
 import { type Checkin, type CheckinFields, live, memoryAreaLabels, type Wellbeing, wellbeingLimits } from "./checkins";
 import type { Companion } from "./companion";
-import { dayWord, shiftDay } from "./day";
+import { DAY, dayWord, shiftDay } from "./day";
+import { emotionCounts, emotionText, rankEmotions } from "./emotions";
 import { clockTime, dayKey, goalLabel, type Task } from "./tasks";
 import {
   bodyWords, dayState, dimensionLabels, energyWords, leverage, moodWords, stressWords, type SystemIndex, systemIndex,
@@ -80,7 +81,7 @@ export function CheckinForm({ reading, askSleep, save }: {
       setNote("");
     }}>
       <h2 id="checkin-heading">{reading ? "¿Te sientes así?" : "¿Cómo estás ahora?"}</h2>
-      <p>{reading ? "La cámara estimó esto a las " + clockTime(reading.at) + ". Corrige lo que no encaje: Pulso aprende de tus correcciones."
+      <p>{reading ? "La cámara estimó esto a las " + clockTime(reading.at) + (reading.emotion ? ", con expresión de " + emotionText(reading.emotion).toLocaleLowerCase("es") : "") + ". Corrige lo que no encaje: Pulso aprende de tus correcciones."
         : "Marca solo lo que quieras. Cada día con registro suma puntos."}</p>
       {scales.map(({ key, label, words }) => (
         <fieldset key={key} className="scale">
@@ -104,8 +105,25 @@ export function CheckinForm({ reading, askSleep, save }: {
   );
 }
 
-function SensorCard({ companion, last, now }: { companion: Companion; last?: Checkin; now: number }) {
+/** The clearest emotions of the last reading, and how often each one leads. */
+function EmotionReading({ last, checkins, now }: { last?: Checkin; checkins: Checkin[]; now: number }) {
+  if (!last?.emotion) return null;
+  const counts = emotionCounts(checkins, now - 30 * DAY);
+  const total = counts.reduce((sum, { count }) => sum + count, 0);
+  return (
+    <div className="emotion-reading">
+      <h3>Tu última expresión<small>{goalLabel(last.at, now)}</small></h3>
+      <ul>{rankEmotions(last.emotion).slice(0, 4).map(({ name, score }) => (
+        <li key={name}><span>{name}</span><span className="dimension-bar" aria-hidden="true"><i style={{ width: score * 100 + "%" }} /></span><strong>{Math.round(score * 100)} %</strong></li>
+      ))}</ul>
+      {total >= 3 && <p>En 30 días, {total} lecturas: {counts.slice(0, 4).map(({ name, count }) => name.toLocaleLowerCase("es") + " " + count).join(", ")}.</p>}
+    </div>
+  );
+}
+
+function SensorCard({ companion, checkins, now }: { companion: Companion; checkins: Checkin[]; now: number }) {
   const { prefs, camera } = companion;
+  const last = checkins.filter(({ raw }) => raw).at(-1);
   const hourOptions = (first: number, end: number) => Array.from({ length: end - first + 1 }, (_, index) => first + index)
     .map((value) => <option key={value} value={value}>{String(value).padStart(2, "0")}:00</option>);
   return (
@@ -113,8 +131,8 @@ function SensorCard({ companion, last, now }: { companion: Companion; last?: Che
       <h2 id="sensor-heading">Acompañamiento cada hora</h2>
       <label className="switch-row">
         <input type="checkbox" role="switch" checked={prefs.camera} onChange={(event) => companion.setCamera(event.target.checked)} />
-        <span><strong><Camera size={15} aria-hidden="true" />Leer mi expresión con la cámara</strong>
-          <small>Se enciende unos 3 segundos cada hora. La imagen se analiza en este navegador y se descarta: no se guarda ni se envía. Solo quedan los números.</small></span>
+        <span><strong><Camera size={15} aria-hidden="true" />Reconocer mis emociones con la cámara</strong>
+          <small>Se enciende unos 3 segundos cada hora. Dos modelos gratuitos la analizan en este navegador, sin OpenAI ni otro servicio: la imagen no se guarda ni se envía. La primera vez se descargan unos 45 MB.</small></span>
       </label>
       <label className="switch-row">
         <input type="checkbox" role="switch" checked={prefs.notifications} onChange={(event) => companion.setNotifications(event.target.checked)} />
@@ -130,6 +148,7 @@ function SensorCard({ companion, last, now }: { companion: Companion; last?: Che
         </button>
       </div>
       {camera.status === "error" && <p className="ai-error" role="alert">{camera.message}</p>}
+      <EmotionReading last={last} checkins={checkins} now={now} />
       <p className="ai-footnote">
         {last ? "Última lectura: " + goalLabel(last.at, now) + ". " : ""}Funciona mientras Pulso esté abierto en una pestaña y el equipo despierto.
         Una expresión no es una emoción: lo que tú confirmas siempre pesa más.
@@ -180,7 +199,7 @@ export default function WellbeingView({ tasks, wellbeing, index, now, companion,
       <SystemIndexCard index={index} tasks={tasks} now={now} open={open} />
       <CheckinForm key={reading?.id ?? "new"} reading={reading} askSleep={dayState(checkins, today).sleep === null} save={saveCheckin} />
       <WellbeingHistory tasks={tasks} checkins={checkins} memories={memories} now={now} />
-      <SensorCard companion={companion} last={checkins.filter(({ raw }) => raw).at(-1)} now={now} />
+      <SensorCard companion={companion} checkins={checkins} now={now} />
       <WeekTable tasks={tasks} checkins={checkins} now={now} />
       {todays.length > 0 && (
         <section className="card record-list" aria-labelledby="today-heading">
@@ -193,6 +212,7 @@ export default function WellbeingView({ tasks, wellbeing, index, now, companion,
                   ...(checkin.sleep === null ? [] : ["Sueño " + number(checkin.sleep) + " h"])].join(" · ")}
                 {checkin.note && <small>{checkin.note}</small>}
                 {!checkin.confirmed && <small>Estimado por la cámara, sin confirmar</small>}
+                {checkin.emotion && <small>Expresión: {emotionText(checkin.emotion).toLocaleLowerCase("es")}</small>}
               </span>
               <button className="icon-button" aria-label={"Borrar el registro de las " + clockTime(checkin.at)} onClick={() => forget("checkins", checkin.id)}><Trash2 size={16} /></button>
             </li>

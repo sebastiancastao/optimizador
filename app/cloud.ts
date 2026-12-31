@@ -1,4 +1,5 @@
 import { mergeWellbeing } from "./checkins";
+import { mergePlans } from "./plans";
 import { mergeLayout } from "./task-layout";
 import {
   type CloudChange, type CloudState, isAgentTask, isExampleTask, settingsFrom, type Task, type WorkspaceData, type WorkspaceSettings, trackTask,
@@ -69,8 +70,9 @@ export function acceptUpload(
   // Check-ins, memories and prizes are joined, never replaced: a server that does not know them yet must not erase them here.
   const wellbeing = mergeWellbeing(remoteSettings?.wellbeing, latest.settings?.wellbeing);
   const taskLayout = mergeLayout(latest.settings?.taskLayout, remoteSettings?.taskLayout);
+  const plans = mergePlans(remoteSettings?.plans, latest.settings?.plans);
   const settings = settingsPending || !remoteSettings ? latest.settings
-    : { ...remoteSettings, ...(wellbeing ? { wellbeing } : {}), ...(taskLayout ? { taskLayout } : {}) };
+    : { ...remoteSettings, ...(wellbeing ? { wellbeing } : {}), ...(taskLayout ? { taskLayout } : {}), ...(plans ? { plans } : {}) };
   if (revision !== undefined && revision < (latest.cloud?.revision ?? 0)) {
     return { ...latest, cloud: { initialized: true, pending, revision: latest.cloud?.revision, settingsPending } };
   }

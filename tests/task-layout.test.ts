@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { acceptUpload } from "../app/cloud";
-import { addBlock, arrange, type LayoutItem, layoutFrom, layoutLimits, mergeLayout, placeItem, ungroup } from "../app/task-layout";
+import { addBlock, arrange, finishedBlocks, type LayoutItem, layoutFrom, layoutLimits, mergeLayout, placeItem, ungroup } from "../app/task-layout";
 import { newTask, settingsFrom, type Task, type WorkspaceData } from "../app/tasks";
 import { workspaceApi } from "../worker/workspace-api.mjs";
 
@@ -45,6 +45,15 @@ test("the arrangement follows the tasks: new ones first, finished ones stay only
   const [full] = arrange([block(...old.map(({ id }) => id))], old) as [ReturnType<typeof block>];
   assert.equal(full.taskIds.length, layoutLimits.blockTasks - 20);
   assert.equal(full.taskIds.at(-1), "old-" + (layoutLimits.blockTasks - 1));
+});
+
+test("a block is finished when all its tasks are, and active again with a new or reopened one", () => {
+  const items: LayoutItem[] = ["a", block("b", "c"), { id: "empty", name: "Vacío", taskIds: [] }, { id: "later", name: "Tarde", taskIds: ["d"] }];
+  const ids = (...tasks: Task[]) => finishedBlocks(items, tasks).map(({ id }) => id);
+  const done = (id: string, at: number) => task(id, { finishedAt: at });
+  assert.deepEqual(ids(task("a"), done("b", now), task("c"), task("d")), []);
+  assert.deepEqual(ids(task("a"), done("b", now), done("c", now + 1), done("d", now + 2)), ["later", "block"]);
+  assert.deepEqual(finishedBlocks(placeItem(items, "a", "block", "into")!, [task("a"), done("b", now), done("c", now), task("d")]), []);
 });
 
 test("broken entries are dropped and the newest arrangement wins", () => {

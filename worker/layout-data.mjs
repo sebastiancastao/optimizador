@@ -1,7 +1,7 @@
 // How the user arranges the list in "Mis tareas": a sequence of task ids and blocks, each block with its own tasks.
 // It is only visual: it never changes a task's times. The app and the sync API share this file.
 
-export const layoutLimits = { items: 1000, blocks: 60, blockTasks: 200, name: 60 };
+export const layoutLimits = { items: 1000, blocks: 300, blockTasks: 200, name: 60 };
 
 const layoutId = /^[A-Za-z0-9-]{1,64}$/;
 const layoutTime = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000_000;

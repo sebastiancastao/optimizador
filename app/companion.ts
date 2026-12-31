@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { emotionText, levelsFromReading, sameReader } from "./emotions";
 import { CameraError, readFace } from "./camera";
 import { type Checkin, newCheckin } from "./checkins";
 import { dayKey, fromLocalTime, type Task } from "./tasks";
-import { calibrate, energyWords, levelsFromFace, moodWords, nudgesFor } from "./wellbeing";
+import { calibrate, energyWords, moodWords, nudgesFor } from "./wellbeing";
 
 // The hourly camera reading and the notifications. Both are chosen per device and only work while Pulso is open.
 
@@ -101,15 +102,16 @@ export function useCompanion(tasks: Task[], checkins: Checkin[], now: number, sa
     reading.current = true;
     setCameraState({ status: "reading", message: "" });
     try {
-      const raw = levelsFromFace(await readFace());
+      const { face, emotion } = await readFace();
+      const raw = levelsFromReading(face, emotion);
       // Turned off while the model was loading: respect it.
       if (scheduled && !latest.current.prefs.camera) return setCameraState({ status: "idle", message: "" });
-      const levels = calibrate(raw, latest.current.checkins);
-      const checkin = newCheckin("camera", { ...levels, raw }, Date.now());
+      const levels = calibrate(raw, sameReader(latest.current.checkins, emotion));
+      const checkin = newCheckin("camera", { ...levels, raw, ...(emotion ? { emotion } : {}) }, Date.now());
       latest.current.save(checkin);
       setCameraState({ status: "idle", message: "" });
       if (scheduled && latest.current.prefs.notifications) {
-        notify("camera:" + checkin.id, "¿Te sientes así?", "Ánimo: " + moodWords[Math.round(levels.mood) - 1].toLocaleLowerCase("es") +
+        notify("camera:" + checkin.id, "¿Te sientes así?", (emotion ? "Expresión: " + emotionText(emotion).toLocaleLowerCase("es") + ". " : "") + "Ánimo: " + moodWords[Math.round(levels.mood) - 1].toLocaleLowerCase("es") +
           " · Energía: " + energyWords[Math.round(levels.energy) - 1].toLocaleLowerCase("es") + ". Es una estimación: confírmala o corrígela.");
       }
     } catch (error) {

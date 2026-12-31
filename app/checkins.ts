@@ -1,3 +1,4 @@
+import type { Emotion } from "./emotions";
 import * as shared from "../worker/wellbeing-data.mjs";
 
 export type CheckinSource = "manual" | "camera" | "chat";
@@ -15,6 +16,8 @@ export type Checkin = {
   note: string;
   /** What the camera estimated before calibration, kept to learn from your corrections. */
   raw?: Levels;
+  /** What the emotion model saw in the camera reading. */
+  emotion?: Emotion;
   updatedAt: number;
 };
 export type MemoryArea = "cuerpo" | "mente" | "trabajo" | "relaciones" | "metas" | "gustos";
@@ -53,7 +56,7 @@ export function removeRecord(data: Wellbeing | null | undefined, kind: Wellbeing
   return mergeWellbeing(data, { checkins: [], memories: [], prizes: [], redemptions: [], [kind]: [tombstone] }) ?? undefined;
 }
 
-export type CheckinFields = Partial<Pick<Checkin, "mood" | "energy" | "stress" | "body" | "sleep" | "note" | "raw" | "at">>;
+export type CheckinFields = Partial<Pick<Checkin, "mood" | "energy" | "stress" | "body" | "sleep" | "note" | "raw" | "emotion" | "at">>;
 export function newCheckin(source: CheckinSource, fields: CheckinFields, now: number): Checkin {
   return {
     id: newRecordId(), at: now, source, confirmed: source !== "camera",

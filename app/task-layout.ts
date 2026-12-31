@@ -17,6 +17,14 @@ const idOf = (item: LayoutItem) => typeof item === "string" ? item : item.id;
 export const blocksOf = (items: LayoutItem[]) => items.filter((item): item is TaskBlock => typeof item !== "string");
 export const blockWith = (items: LayoutItem[], taskId: string) => blocksOf(items).find((block) => block.taskIds.includes(taskId));
 
+/** The blocks whose tasks are all finished, the last one finished first. An empty block is still waiting for tasks. */
+export function finishedBlocks(items: LayoutItem[], tasks: Task[]): TaskBlock[] {
+  const finishedAt = new Map(tasks.map((task) => [task.id, task.finishedAt]));
+  const lastOf = (block: TaskBlock) => Math.max(...block.taskIds.map((id) => finishedAt.get(id) ?? 0));
+  return blocksOf(items).filter((block) => block.taskIds.length > 0 && block.taskIds.every((id) => (finishedAt.get(id) ?? null) !== null))
+    .sort((a, b) => lastOf(b) - lastOf(a));
+}
+
 /**
  * The saved arrangement brought up to date with the tasks. New open tasks go first, in the order given, so they are seen.
  * Finished tasks keep their place inside a block; loose ones leave the arrangement, since the list shows them at the end.
