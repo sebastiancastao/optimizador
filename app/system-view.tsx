@@ -9,7 +9,8 @@ import { DAY } from "./day";
 import {
   type Advice, advise, dynamics, dynamicsPayload, evidenceLabels, GOOD_SCORE, type Link, MODEL_DAYS, type Variable, type VariableId, variableLabels,
 } from "./dynamics";
-import { changeLabel, effectLabels, type Findings, patternsPayload } from "./patterns";
+import { changeLabel, effectLabels, type Findings, patternsBrief } from "./patterns";
+import type { StudySuggestion } from "./knowledge";
 import type { SavedAnalysis } from "./plans";
 import SavedAnalyses from "./saved-analyses-view";
 import { reworksPayload, reworkStats } from "./reworks";
@@ -68,17 +69,17 @@ const Verdict = ({ link }: { link: Link }) => (
   <small className={"dynamics-evidence " + link.evidence}>{evidenceLabels[link.evidence]}{link.evidence !== "definition" && " · " + link.days + (link.days === 1 ? " día" : " días")}</small>
 );
 
-export default function SystemView({ tasks: allTasks, checkins, memories, findings, context, now, open, add, createQuality, analyses, removeAnalysis }: {
+export default function SystemView({ tasks: allTasks, checkins, memories, findings, context, now, open, add, createQuality, analyses, removeAnalysis, study }: {
   tasks: Task[]; checkins: Checkin[]; memories: Memory[]; findings: Findings; context: string; now: number;
   open: (id: string) => void; add: (fields: TaskFields) => void; createQuality: (task: Task, option: QualityOption) => void;
-  analyses: SavedAnalysis[]; removeAnalysis: (id: string) => void;
+  analyses: SavedAnalysis[]; removeAnalysis: (id: string) => void; study?: StudySuggestion;
 }) {
   const clock = Math.floor(now / (5 * minute));
   const tasks = useMemo(() => allTasks.filter((task) => !isExampleTask(task)), [allTasks]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const model = useMemo(() => dynamics(tasks, checkins, now), [tasks, checkins, clock]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const advice = useMemo(() => advise(model, tasks, findings, now), [model, tasks, findings]);
+  const advice = useMemo(() => advise(model, tasks, findings, now, 4, study), [model, tasks, findings, study]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const rhythm = useMemo(() => productivity(tasks, now, { start: now - 30 * DAY, end: now }), [tasks, clock]);
   const [selected, setSelected] = useState<VariableId | null>(null);
@@ -214,7 +215,7 @@ export default function SystemView({ tasks: allTasks, checkins, memories, findin
 
       <AIPanel kind="system" cacheKey="system:model" title="Análisis sistémico con IA" auto
         description="ChatGPT une este modelo con tus tareas, tu bienestar y tu contexto para encontrar ciclos y experimentos que las reglas no ven."
-        build={() => ({ ...systemPayload(systemSample(recentTasks), recentTasks.length, "abiertas y terminadas en 30 días", now), modeloDinamico: dynamicsPayload(model), cuellosDeBotella: bottlenecksPayload(blocked), reprocesos: reworksPayload(redone), patrones: patternsPayload(findings) })}
+        build={() => ({ ...systemPayload(systemSample(recentTasks), recentTasks.length, "abiertas y terminadas en 30 días", now), modeloDinamico: dynamicsPayload(model), cuellosDeBotella: bottlenecksPayload(blocked), reprocesos: reworksPayload(redone), patrones: patternsBrief(findings) })}
         signature={JSON.stringify(recentTasks.map((task) => [task.id, task.title, statusKey(task), task.goal, task.effort, task.client]))}
         tasks={tasks} now={now} open={open} minutesLabel="Tiempo sugerido" empty={recentTasks.length ? undefined : "Añade tareas para analizar cómo se relacionan."} />
 

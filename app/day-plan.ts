@@ -2,8 +2,11 @@ import { actionTypeOf, minutesIn, repeatedActions } from "./actions";
 import { bottlenecksPayload, bottleneckStats } from "./bottlenecks";
 import { clientKey } from "./clients";
 import { DAY, tasksForDay } from "./day";
+import { isLearning, studySuggestions, studyTask } from "./knowledge";
+import { dismissedOn, type Learned, learnedPayload, learnFrom, MIN_FACTOR } from "./learning";
+import type { DayOutcome, StudyTopic } from "./plans";
 import { reworksPayload, reworkStats } from "./reworks";
-import { type Findings, habitOf, patternsPayload } from "./patterns";
+import { type Findings, habitOf, patternsBrief } from "./patterns";
 import { clientBalance, weekdayOf, weekdays } from "./productivity";
 import { qualityLinks, qualityState } from "./quality";
 import {
@@ -22,7 +25,7 @@ const hour = 60 * minute;
 const DAY_END = 19 * 60;
 const DEFAULT_START = 7 * 60;
 const MAX_WORKS = 5;
-const MAX_BEYOND = 4;
+const MAX_BEYOND = 5;
 
 export type SuggestionGroup = "works" | "beyond";
 export type SuggestionDraft = {
@@ -330,6 +333,21 @@ function weeklyReviewCandidate(tasks: Task[], dayStart: number, weekdayIndex: nu
   };
 }
 
+/** The most useful thing to learn, when nothing was studied around that day. */
+function studyCandidate(tasks: Task[], dayTasks: Task[], dayStart: number, now: number, context: string, topics: StudyTopic[]): Candidate | null {
+  const pending = [...dayTasks, ...tasks].some((task) => isLearning(task) && /^estudiar:/i.test(task.title) &&
+    (task.finishedAt === null || Math.abs(dayStart - task.finishedAt) < 3 * DAY));
+  const best = pending ? undefined : studySuggestions(tasks, now, { context, topics, limit: 1 })[0];
+  if (!best) return null;
+  const { topic } = best;
+  const fields = studyTask(topic);
+  return {
+    id: "beyond:study", group: "beyond", title: fields.title, why: best.reasons.join(" ") + " " + topic.what, check: topic.check, minutes: topic.minutes, taskId: null,
+    score: 0.6 + Math.min(1, best.score / 2), preferred: null,
+    draft: { title: fields.title, client: topic.client, category: fields.category, description: fields.description, quality: null, steps: (fields.subtasks ?? []).map((step) => step.title) },
+  };
+}
+
 /** Free time on the day, as [start, end] in minutes after midnight, between `from` and DAY_END. */
 function freeSlots(busy: [number, number][], from: number): [number, number][] {
   const sorted = [...busy].sort((a, b) => a[0] - b[0]);
@@ -360,22 +378,32 @@ function place(busy: [number, number][], from: number, floor: number, minutes: n
  * Systemic tasks for a day (today or later): what already works, placed at its best time, and changes to the system
  * the user is not making yet. Each one says why and what to watch; none is created until the user adds it.
  */
-export function dayPlan(tasks: Task[], date: string, now: number, { findings, context = "", targets = {} }: {
-  findings: Findings; context?: string; targets?: ClientTargets;
+export function dayPlan(tasks: Task[], date: string, now: number, { findings, context = "", targets = {}, topics = [], outcomes = [] }: {
+  findings: Findings; context?: string; targets?: ClientTargets; topics?: StudyTopic[];
+  /** How the user answered the suggestions of other days. */
+  outcomes?: DayOutcome[];
 }): DaySuggestion[] {
   const today = dayKey(now);
   if (date < today) return [];
   const dayStart = fromLocalTime(date);
   const weekdayIndex = weekdayOf(dayStart + 12 * hour);
   const dayTasks = tasksForDay(tasks, date, now);
-  const candidates = [
+  const found = [
     ...activityCandidates(findings, dayTasks, tasks, weekdays[weekdayIndex]),
     ...patternCandidates(findings, dayTasks, date, now),
     reviewCandidate(tasks, dayTasks, dayStart, now),
     ...leverageCandidates(tasks, dayTasks, dayStart, now),
     balanceCandidate(tasks, dayTasks, dayStart, now, context, targets),
     weeklyReviewCandidate(tasks, dayStart, weekdayIndex),
+    studyCandidate(tasks, dayTasks, dayStart, now, context, topics),
   ].filter((item): item is Candidate => item !== null);
+  // What the user follows weighs more; what they turned down today, or keep ignoring, is left out.
+  const learned = learnFrom(outcomes, tasks, date);
+  const dismissed = dismissedOn(outcomes, date);
+  const candidates = found.flatMap((item) => {
+    const factor = item.draft ? learned.factorOf(item.id) : 1;
+    return factor < MIN_FACTOR || dismissed.has(item.id) ? [] : [{ ...item, score: item.score * factor }];
+  });
 
   const works = candidates.filter((item) => item.group === "works").sort((a, b) => b.score - a.score).slice(0, MAX_WORKS);
   const beyond = candidates.filter((item) => item.group === "beyond").sort((a, b) => b.score - a.score).slice(0, MAX_BEYOND);
@@ -430,7 +458,7 @@ export function suggestionTask(suggestion: DaySuggestion): TaskFields | null {
 }
 
 /** What ChatGPT receives to go beyond the engine: the day, the measured patterns, the routines and the clients. */
-export function dayPlanPayload(tasks: Task[], date: string, now: number, findings: Findings, suggestions: DaySuggestion[]) {
+export function dayPlanPayload(tasks: Task[], date: string, now: number, findings: Findings, suggestions: DaySuggestion[], learned?: Learned) {
   const dayStart = fromLocalTime(date);
   const time = (at: number | null | undefined) => at == null ? null : (dayKey(at) === date ? "" : dayKey(at) + " ") + clockTime(at);
   const dayTasks = tasksForDay(tasks, date, now);
@@ -460,7 +488,8 @@ export function dayPlanPayload(tasks: Task[], date: string, now: number, finding
       inicioPrevisto: time(task.plannedStart), horaMeta: time(task.goal), minutosPrevistos: task.effort,
     })),
     sugerenciasDelMotor: suggestions.map((item) => ({ titulo: item.title, hora: time(item.start), porQue: item.why.slice(0, 300) })),
-    patrones: patternsPayload(findings),
+    patrones: patternsBrief(findings),
+    respuestaASugerencias: learned ? learnedPayload(learned) : [],
     accionesRepetidas: actions.map((action) => ({
       accion: action.label.slice(0, 80), tipo: actionTypeOf(action.tasks[0]), veces: action.tasks.length, clientes: action.clients,
       minutosPorVez: action.average === null ? null : Math.round(action.average),

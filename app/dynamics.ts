@@ -3,6 +3,7 @@ import { reworkAdvice, reworkStats } from "./reworks";
 import type { Checkin } from "./checkins";
 import { DAY, shiftDay } from "./day";
 import { type Findings, habitOf } from "./patterns";
+import { isLearning, STUDY_TARGET, studyMinutes, studyTask, type StudySuggestion } from "./knowledge";
 import { productivity } from "./productivity";
 import { qualityLinks, qualityOptions, type QualityOption, qualityState } from "./quality";
 import { systemWords } from "./agent-parallel";
@@ -22,7 +23,7 @@ const MIN_PAIRS = 10;
 /** From this score on, a variable works in your favor. */
 export const GOOD_SCORE = 65;
 
-export type VariableId = "sleep" | "care" | "energy" | "mood" | "stress" | "focus" | "workload" | "output" | "onTime" | "backlog" | "delegate" | "quality" | "improve";
+export type VariableId = "sleep" | "care" | "energy" | "mood" | "stress" | "focus" | "workload" | "output" | "onTime" | "backlog" | "delegate" | "quality" | "improve" | "learn";
 export type Variable = {
   id: VariableId; label: string;
   /** How it is now, in words. */
@@ -54,7 +55,7 @@ export type Dynamics = { variables: Variable[]; links: Link[]; loops: Loop[]; le
 
 export const variableLabels: Record<VariableId, string> = {
   sleep: "Sueño", care: "Autocuidado", energy: "Energía", mood: "Ánimo", stress: "Estrés", focus: "Enfoque", workload: "Horas de trabajo",
-  output: "Tareas terminadas", onTime: "Metas a tiempo", backlog: "Pendientes", delegate: "Delegar a la IA", quality: "Calidad revisada", improve: "Mejorar el sistema",
+  output: "Tareas terminadas", onTime: "Metas a tiempo", backlog: "Pendientes", delegate: "Delegar a la IA", quality: "Calidad revisada", improve: "Mejorar el sistema", learn: "Aprendizaje",
 };
 
 const structure: [VariableId, VariableId, 1 | -1, 0 | 1, string][] = [
@@ -79,6 +80,9 @@ const structure: [VariableId, VariableId, 1 | -1, 0 | 1, string][] = [
   ["delegate", "output", 1, 0, "Los agentes avanzan mientras haces otra cosa."],
   ["delegate", "quality", -1, 0, "Lo que entrega un agente sin revisión baja la calidad comprobada."],
   ["improve", "quality", 1, 0, "Las plantillas e instrucciones claras evitan errores desde el origen."],
+  ["learn", "improve", 1, 0, "Lo que aprendes te da ideas para cambiar cómo trabajas."],
+  ["learn", "quality", 1, 1, "Saber qué revisar te deja encontrar los errores antes que el cliente."],
+  ["backlog", "learn", -1, 0, "Estudiar no es urgente: es lo primero que se aplaza con mucho por hacer."],
   ["quality", "backlog", -1, 1, "Lo que sale bien a la primera no vuelve como corrección."],
 ];
 
@@ -90,6 +94,7 @@ const loopShapes: Omit<Loop, "kind" | "score">[] = [
   { id: "delegation", name: "Alivio de los agentes", path: ["backlog", "delegate", "output"], story: "Pasar trabajo a los agentes baja los pendientes sin sumar horas tuyas." },
   { id: "rework", name: "Trampa del retrabajo", path: ["backlog", "delegate", "quality"], story: "Delegar sin revisar parece rápido, pero lo que falla vuelve como pendiente. Revisar corta este ciclo." },
   { id: "learning", name: "Mejora continua", path: ["improve", "quality", "backlog"], story: "Mejorar un proceso evita correcciones, y con menos pendientes queda tiempo para mejorar otro. La urgencia lo frena." },
+  { id: "knowledge", name: "Conocimiento que se acumula", path: ["learn", "quality", "backlog"], story: "Lo que aprendes evita errores, y con menos correcciones queda tiempo para aprender más. Con muchos pendientes dejas de estudiar y los mismos errores vuelven." },
 ];
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
@@ -113,7 +118,9 @@ export function correlation(a: number[], b: number[]) {
   return spread ? covariance / spread : null;
 }
 
-const isImprovement = (task: Task) => ["template", "prompt", "retro"].includes(task.quality?.kind ?? "") || (!task.quality && !isAgentTask(task) && systemWords.test(plainText({ title: task.title, description: "" })));
+const isImprovement = (task: Task) => ["template", "prompt", "retro"].includes(task.quality?.kind ?? "") || (!task.quality && !isAgentTask(task) && (systemWords.test(plainText({ title: task.title, description: "" })) || /^aplicar:/i.test(task.title)));
+/** Time for yourself. Studying is measured on its own. */
+const isCare = (task: Task) => isPersonal(task) && !isLearning(task);
 const isPersonal = (task: Task) => habitOf(task) !== null || task.category === "personal";
 /** Work worth a second look: done by an agent, or delivered to a client. */
 const needsReview = (task: Task) => !task.quality && !isPersonal(task) && (isAgentTask(task) || clientOf(task) !== null);
@@ -131,6 +138,11 @@ export function dynamics(allTasks: Task[], checkins: Checkin[], now: number): Dy
   }
   const firstDay = tasks.length ? dayKey(Math.min(...tasks.map((task) => task.createdAt))) : today;
 
+  const lessons = tasks.filter(isLearning);
+  // Without a single study session there is nothing to measure, which is not the same as a zero.
+  const studied = lessons.some((task) => task.finishedAt !== null || task.sessions.length > 0 || task.runningSince !== null);
+  const studyOn = (date: string) => studyMinutes(lessons, fromLocalTime(date) + DAY - 1, 1);
+
   // Today is still in progress, so it does not count as a day.
   const daily = dates.map((date): Record<VariableId, number | null> => {
     const end = fromLocalTime(date) + DAY;
@@ -143,13 +155,14 @@ export function dynamics(allTasks: Task[], checkins: Checkin[], now: number): Dy
     const count = (list: Task[]) => active ? list.length : null;
     return {
       sleep: state.sleep, energy: state.energy, mood: state.mood, stress: state.stress,
-      care: active || state.count ? Number(done.some(isPersonal) || tasks.some((task) => isPersonal(task) && task.sessions.some(({ start }) => dayKey(start) === date))) : null,
+      care: active || state.count ? Number(done.some(isCare) || tasks.some((task) => isCare(task) && task.sessions.some(({ start }) => dayKey(start) === date))) : null,
       focus: index?.dimensions.find(({ id }) => id === "focus")?.score ?? null,
       workload: active ? minutes : null,
       output: count(done.filter((task) => !isPersonal(task))),
       onTime: due.length ? due.filter((task) => task.finishedAt !== null && task.finishedAt <= task.goal!).length / due.length * 100 : null,
       backlog: date >= firstDay ? work.filter((task) => task.createdAt < end && (task.finishedAt === null || task.finishedAt >= end)).length : null,
       delegate: count(done.filter(isAgentTask)), quality: count(done.filter((task) => task.quality)), improve: count(done.filter(isImprovement)),
+      learn: studied && active && date >= firstDay ? studyOn(date) : null,
     };
   });
   const recent = (id: VariableId) => known(daily.slice(-RECENT_DAYS).map((day) => day[id]));
@@ -166,6 +179,7 @@ export function dynamics(allTasks: Task[], checkins: Checkin[], now: number): Dy
   const delivered = closed.filter(needsReview);
   const reviewed = delivered.filter((task) => qualityState(task, links).kind === "done").length;
   const byAgent = closed.filter(isAgentTask).length;
+  const studying = studyMinutes(lessons, now);
   const improvements = closed.filter(isImprovement).length;
   const level = (value: number | null, words: string) => value === null ? words : one(value) + " de 5";
   const unfelt = "Sin registros";
@@ -186,6 +200,7 @@ export function dynamics(allTasks: Task[], checkins: Checkin[], now: number): Dy
     delegate: [closed.length ? byAgent + " de " + closed.length + " terminadas" : "Sin tareas terminadas", null, closed.length > 0, "Tareas terminadas por un agente en 14 días. No es bueno ni malo por sí solo, así que no lleva puntaje."],
     quality: [delivered.length ? reviewed + " de " + delivered.length + " entregas" : "Sin entregas recientes", delivered.length ? reviewed / delivered.length * 100 : null, delivered.length > 0, "Trabajo de agentes o para clientes, terminado en 14 días, que tiene una revisión o mejora hecha."],
     improve: [closed.length ? improvements + " en 14 días" : "Sin tareas terminadas", closed.length ? improvements / 4 * 100 : null, closed.length > 0, "Plantillas, instrucciones, retrospectivas y procesos que mejoraste. Dos por semana son 100."],
+    learn: [studied ? durationLabel(studying) + " en 14 días" : "Sin sesiones de estudio", studied ? studying / STUDY_TARGET * 100 : null, studied, "Tiempo en tareas de estudio, cursos y clases. Una hora por semana es 100."],
   };
 
   const variables = (Object.keys(variableLabels) as VariableId[]).map((id): Variable => {
@@ -241,7 +256,7 @@ const fields = (title: string, category: Task["category"], effort: number, descr
   ({ title, client: null, category, description, goal: null, effort, recurring: false, execution: "personal", plannedStart, subtasks: [], quality: null });
 
 /** What to change first, from your own numbers: each piece says which chain it moves and how to tell whether it worked. */
-export function advise(model: Dynamics, allTasks: Task[], findings: Findings, now: number, limit = 4): Advice[] {
+export function advise(model: Dynamics, allTasks: Task[], findings: Findings, now: number, limit = 4, study?: StudySuggestion): Advice[] {
   const tasks = allTasks.filter((task) => !isExampleTask(task));
   const byId = new Map(model.variables.map((variable) => [variable.id, variable]));
   const score = (id: VariableId) => byId.get(id)!.score;
@@ -363,6 +378,10 @@ export function advise(model: Dynamics, allTasks: Task[], findings: Findings, no
     detail: "Plantillas y procesos mejorados: " + byId.get("improve")!.value + ". Elige el error o la corrección que más se repite y ataca su causa.",
     check: "Que ese error no vuelva en dos semanas.",
     action: { kind: "add", fields: fields("Mejorar un proceso que se repite", "planning", 30, "Elegir la corrección más frecuente, encontrar su causa y dejar una plantilla, checklist o instrucción que la evite.") },
+  });
+  if (study) list.push({
+    id: "study:" + study.topic.id, goal: "quality", title: "Aprende: " + study.topic.title.charAt(0).toLocaleLowerCase("es") + study.topic.title.slice(1), chain: ["learn", "quality", "backlog"],
+    detail: study.reasons.join(" ") + " " + study.topic.what, check: study.topic.check, weight: 70 + study.score * 30, action: { kind: "add", fields: studyTask(study.topic) },
   });
   const sorted = list.sort((a, b) => b.weight - a.weight);
   return (["productivity", "quality"] as const).flatMap((goal) => sorted.filter((item) => item.goal === goal).slice(0, limit));

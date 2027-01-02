@@ -45,8 +45,8 @@ test("lists read-only and write tools", async (t) => {
   const { client } = await connect();
   const { tools } = await client.listTools();
   const readOnly = tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
-  assert.deepEqual(readOnly.sort(), ["pulso_analisis_guardados", "pulso_analisis_sistemico", "pulso_buscar_tareas", "pulso_estrategias", "pulso_productividad", "pulso_resumen_dia", "pulso_sugerir_dia", "pulso_ver_tarea"]);
-  assert.equal(tools.length, 19);
+  assert.deepEqual(readOnly.sort(), ["pulso_analisis_guardados", "pulso_analisis_sistemico", "pulso_buscar_tareas", "pulso_conocimiento", "pulso_estrategias", "pulso_productividad", "pulso_resumen_dia", "pulso_sugerir_dia", "pulso_ver_tarea"]);
+  assert.equal(tools.length, 22);
   assert.equal(tools.find((tool) => tool.name === "pulso_eliminar_tarea")?.annotations?.destructiveHint, true);
 });
 
@@ -182,7 +182,7 @@ test("the remote endpoint hides itself without the right token and speaks MCP ov
   await client.connect(new StreamableHTTPClientTransport(new URL("https://pulso.example/api/mcp/" + token), {
     fetch: (input, init) => POST(new Request(input, init), route(token)),
   }));
-  assert.equal((await client.listTools()).tools.length, 19);
+  assert.equal((await client.listTools()).tools.length, 22);
   const result = await client.callTool({ name: "pulso_crear_tarea", arguments: { titulo: "Desde Claude", categoria: "planning" } }) as { isError?: boolean };
   assert.equal(result.isError, undefined);
   assert.equal(db.tasks()[0].title, "Desde Claude");
@@ -329,4 +329,55 @@ test("saves strategies, progress and body measurements side by side", async (t) 
   assert.equal((await call("pulso_fitness", { nota: "x" })).error, true);
   assert.equal((await call("pulso_estrategias")).data.estrategias.length, 1);
   assert.equal((await call("pulso_fitness")).data.perfil.estaturaCm, 178);
+});
+
+test("logs the exercises, the walk and the food of a day, and corrects them", async (t) => {
+  fakeSupabase(t);
+  const { call } = await connect();
+  const name = "pulso_registrar_entrenamiento_y_calorias";
+  const fecha = dayKey(Date.now() - 86_400_000);
+  const first = await call(name, {
+    fecha, entrenamiento: { nombre: "Pierna", ejercicios: [{ nombre: "Sentadilla", series: 4, repeticiones: 10, pesoKg: 62.5, kcal: 120 }, { nombre: "Prensa", kcal: 90 }] },
+    caminata: { kcal: 250, pasos: 7000 }, consumo: [{ nombre: "Desayuno", kcal: 500, proteinaG: 30 }, { nombre: "Almuerzo", kcal: 800 }],
+  });
+  assert.equal(first.error, false, first.text);
+  const [day] = first.data.dias;
+  assert.deepEqual([day.fecha, day.kcalEjercicio, day.kcalCaminando, day.kcalQuemadas, day.kcalConsumidas], [fecha, 210, 250, 460, 1300]);
+  assert.equal(day.entrenamientos[0].ejercicios[0].pesoKg, 62.5);
+
+  // The walk is replaced, food is added, and a correction by id keeps the day and the exercises.
+  const second = await call(name, { fecha, caminata: { kcal: 300 }, consumo: [{ nombre: "Cena", kcal: 600 }] });
+  assert.deepEqual([second.data.dias[0].kcalCaminando, second.data.dias[0].kcalConsumidas], [300, 1900]);
+  const fixed = await call(name, { entrenamiento: { id: day.entrenamientos[0].id, kcalTotal: 260 } });
+  assert.deepEqual([fixed.data.dias[0].fecha, fixed.data.dias[0].kcalEjercicio, fixed.data.dias[0].entrenamientos[0].ejercicios.length], [fecha, 260, 2]);
+
+  const shown = (await call("pulso_fitness")).data.entrenamientosYCalorias;
+  assert.deepEqual(shown.map((item: { fecha: string; kcalQuemadas: number }) => [item.fecha, item.kcalQuemadas]), [[fecha, 560]]);
+  assert.equal((await call(name)).error, true);
+  assert.equal((await call(name, { entrenamiento: { nombre: "Vacío" } })).error, true);
+  assert.equal((await call(name, { consumo: [{ id: "nope", kcal: 1 }] })).error, true);
+  assert.equal((await call(name, { fecha: dayKey(Date.now() + 2 * 86_400_000), caminata: { kcal: 1 } })).error, true);
+});
+
+test("suggests what to study from the work, and saves topics, research and progress", async (t) => {
+  fakeSupabase(t);
+  const { call } = await connect();
+  await call("pulso_contexto", { texto: "PDS: hago vibe coding y desarrollo una app grande." });
+  await call("pulso_crear_tarea", { titulo: "Payroll Fixes", cliente: "PDS", categoria: "focus" });
+  const read = await call("pulso_conocimiento", { cliente: "pds" });
+  assert.equal(read.error, false, read.text);
+  const money = read.data.sugerencias.find(({ id }: { id: string }) => id === "topic-money");
+  assert.match(money.porQue, /Payroll Fixes/);
+  const accepted = await call("pulso_guardar_conocimiento", { id: "topic-money", estado: "estudiando" });
+  assert.deepEqual([accepted.data.estado, accepted.data.cliente, accepted.data.conceptos.length > 2], ["Estudiando", "PDS", true], accepted.text);
+  const researched = await call("pulso_guardar_conocimiento", { titulo: "Colas de trabajo", area: "dev", hallazgos: "Resumen", fuentes: [{ titulo: "Doc", url: "https://example.com/doc" }] });
+  const noted = await call("pulso_guardar_conocimiento", { id: researched.data.id, aprendido: "Reintentar sin duplicar", estado: "aplicado" });
+  assert.deepEqual([noted.data.hallazgos, noted.data.aprendido, noted.data.estado, noted.data.fuentes.length], ["Resumen", "Reintentar sin duplicar", "Aplicado", 1]);
+  const again = await call("pulso_conocimiento");
+  assert.equal(again.data.temasGuardados.length, 2);
+  assert.ok(!again.data.sugerencias.some(({ id }: { id: string }) => id === "topic-money"));
+  assert.match((await call("pulso_guardar_conocimiento", { titulo: "colas de trabajo" })).text, /Ya existe/);
+  assert.equal((await call("pulso_guardar_conocimiento", { titulo: "X", fuentes: [{ titulo: "x", url: "javascript:alert(1)" }] })).error, true);
+  assert.equal((await call("pulso_guardar_conocimiento", { id: "nope" })).error, true);
+  assert.deepEqual((await call("pulso_analisis_sistemico")).data.conocimiento.estudiando.map(({ tema }: { tema: string }) => tema), [accepted.data.tema]);
 });

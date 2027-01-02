@@ -36,6 +36,8 @@ export function habitOf(task: Task): HabitId | null {
   if (isAgentTask(task) || task.quality) return null;
   if (task.category !== "personal" && !["personal", "other"].includes(actionTypeOf(task))) return null;
   const text = plainText(task);
+  // A study session keeps its family whatever it is about: «Estudiar: pausas activas» is not a rest.
+  if (/^estudiar:/.test(text)) return "learning";
   return habitFamilies.find(({ keywords }) => keywords.test(text))?.id ?? null;
 }
 
@@ -664,6 +666,25 @@ export function patternsPayload(findings: Findings) {
         dias: factor.timing.daysMorning + " / " + factor.timing.daysLater,
       },
       confianza: factor.confidence,
+    })),
+  };
+}
+
+/** The same findings in about a third of the text, for the requests that are paid by length. */
+export function patternsBrief(findings: Findings, limit = 12) {
+  const { ventanaDias, diasDeTrabajo, factores } = patternsPayload(findings);
+  return {
+    nota: "Tus días de trabajo con y sin cada factor: cambio (con / sin; días con / días sin). Son correlaciones, no causas; «dudoso» puede ser azar.",
+    ventanaDias, diasDeTrabajo,
+    factores: factores.slice(0, limit).map(({ nombre, tipo, frecuencia, efectos, porHorario, confianza }) => ({
+      nombre, tipo, confianza,
+      ...(frecuencia ? { ritmo: [
+        frecuencia.vecesPorSemanaUltimas4 + " por semana", "hace " + frecuencia.haceDias + " días", frecuencia.horaHabitual && "hacia las " + frecuencia.horaHabitual,
+        frecuencia.diasHabituales.length > 0 && frecuencia.diasHabituales.join(" y "), frecuencia.minutosPorVez !== null && frecuencia.minutosPorVez + " min",
+      ].filter(Boolean).join(", ") } : {}),
+      efectos: Object.entries(efectos).map(([name, { con, sin, cambio, diasCon, diasSin, claro }]) =>
+        name + " " + cambio + " (" + con + " / " + sin + "; " + diasCon + " / " + diasSin + ")" + (claro ? "" : " dudoso")),
+      ...(porHorario ? { porHorario: "trabajo si es por la mañana " + porHorario.trabajoSiEsPorLaManana + ", más tarde " + porHorario.trabajoSiEsMasTarde } : {}),
     })),
   };
 }

@@ -1,13 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  AlertTriangle, ArrowRight, ChevronDown, ChevronUp, Clock3, Compass, GripVertical, ListOrdered, Lock, Play, Plus, RotateCcw, Telescope,
+  AlertTriangle, ArrowRight, ChevronDown, ChevronUp, Clock3, Compass, GripVertical, ListOrdered, Lock, Play, Plus, RotateCcw, Telescope, ThumbsDown,
 } from "lucide-react";
 import type { PlanTask } from "./ai";
 import AIPanel from "./ai-panel";
 import { ClientTag } from "./client-ui";
 import { dayWord, tasksForDay } from "./day";
+import { armText, type Learned, MIN_FACTOR } from "./learning";
 import { type DayOrder, moveInOrder, type OrderStep } from "./day-order";
 import { type DaySuggestion, dayPlanPayload, suggestionTask } from "./day-plan";
 import type { Findings } from "./patterns";
@@ -17,7 +18,7 @@ const minute = 60_000;
 const plain = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
 /** A proposal: nothing is created until the user presses Añadir. */
-function Suggestion({ item, add, open }: { item: DaySuggestion; add: (fields: TaskFields) => void; open: (id: string) => void }) {
+function Suggestion({ item, add, open, dismiss }: { item: DaySuggestion; add: (fields: TaskFields, item: DaySuggestion) => void; open: (id: string) => void; dismiss: (item: DaySuggestion) => void }) {
   const fields = item.draft && suggestionTask(item);
   return (
     <li>
@@ -32,7 +33,10 @@ function Suggestion({ item, add, open }: { item: DaySuggestion; add: (fields: Ta
         <span className="plan-check">Para comprobarlo: {item.check}</span>
       </span>
       {fields
-        ? <button className="button primary plan-add" onClick={() => add(fields)}><Plus size={14} aria-hidden="true" />Añadir</button>
+        ? <span className="plan-answer">
+            <button className="button primary plan-add" onClick={() => add(fields, item)}><Plus size={14} aria-hidden="true" />Añadir</button>
+            <button className="icon-button" onClick={() => dismiss(item)} aria-label={"No me sirve: " + item.title} title="No me sirve"><ThumbsDown size={15} /></button>
+          </span>
         : item.taskId && <button className="button secondary plan-add" onClick={() => open(item.taskId!)}>Ver tarea<ArrowRight size={13} aria-hidden="true" /></button>}
     </li>
   );
@@ -135,9 +139,11 @@ export function DayOrderCard({ order, date, now, open, start, reorder }: {
  * Systemic tasks proposed for the day being viewed: what already works, changes to the system that the history points to,
  * and (with ChatGPT) new ideas from the user's context. They are only proposals: nothing is created until the user adds it.
  */
-export default function DayPlanCard({ suggestions, tasks, findings, date, now, add, open }: {
+export default function DayPlanCard({ suggestions, tasks, findings, date, now, add, open, learned, shown, dismiss }: {
   suggestions: DaySuggestion[]; tasks: Task[]; findings: Findings; date: string; now: number;
-  add: (fields: TaskFields) => void; open: (id: string) => void;
+  /** item: the suggestion it comes from; the ideas of the AI have none. */
+  add: (fields: TaskFields, item?: DaySuggestion) => void; open: (id: string) => void;
+  learned: Learned; shown: (items: DaySuggestion[]) => void; dismiss: (item: DaySuggestion) => void;
 }) {
   const word = dayWord(date, now);
   const dayTasks = tasksForDay(tasks, date, now);
@@ -146,6 +152,12 @@ export default function DayPlanCard({ suggestions, tasks, findings, date, now, a
   const proposals = suggestions.filter((item) => !(item.taskId && dayIds.has(item.taskId)));
   const works = proposals.filter((item) => item.group === "works");
   const beyond = proposals.filter((item) => item.group === "beyond");
+  // Only what you saw on its own day teaches something.
+  const offered = date === dayKey(now) ? proposals.filter((item) => item.draft) : [];
+  useEffect(() => {
+    if (offered.length) shown(offered);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [date, offered.map(({ id }) => id).join("|")]);
   const dayTitles = new Set(dayTasks.map((task) => plain(task.title)));
   const addPlanTask = (task: PlanTask) => {
     const start = task.start ? fromLocalTime(date, task.start) : null;
@@ -175,19 +187,26 @@ export default function DayPlanCard({ suggestions, tasks, findings, date, now, a
       {works.length > 0 && (
         <>
           <h3 className="ai-subtitle">Lo que ya te funciona</h3>
-          <ul className="plan-list">{works.map((item) => <Suggestion key={item.id} item={item} add={add} open={open} />)}</ul>
+          <ul className="plan-list">{works.map((item) => <Suggestion key={item.id} item={item} add={add} open={open} dismiss={dismiss} />)}</ul>
         </>
       )}
       {beyond.length > 0 && (
         <>
           <h3 className="ai-subtitle"><Telescope size={14} aria-hidden="true" />Más allá de tu rutina</h3>
-          <ul className="plan-list">{beyond.map((item) => <Suggestion key={item.id} item={item} add={add} open={open} />)}</ul>
+          <ul className="plan-list">{beyond.map((item) => <Suggestion key={item.id} item={item} add={add} open={open} dismiss={dismiss} />)}</ul>
         </>
+      )}
+      {learned.arms.length > 0 && (
+        <details className="plan-learned">
+          <summary>Lo que Pulso aprendió de tus respuestas</summary>
+          <p>Lo que haces aparece antes. Lo que rechazas o dejas pasar muchas veces deja de salir y vuelve más adelante, por si cambiaste. Se calcula en la app, sin usar IA.</p>
+          <ul>{learned.arms.slice(0, 12).map((arm) => <li key={arm.arm}><strong>{arm.title}</strong> {armText(arm)} · {arm.factor >= 1.1 ? "sube" : arm.factor < MIN_FACTOR ? "en pausa" : arm.factor <= 0.9 ? "baja" : "igual"}</li>)}</ul>
+        </details>
       )}
       <AIPanel kind="plan" cacheKey={"plan:" + date} compact auto
         title="Ideas nuevas con IA"
         description="ChatGPT cruza tu contexto, tus patrones y tus clientes para proponer tareas que no salen de tu historial."
-        build={() => dayPlanPayload(tasks, date, now, findings, suggestions)} signature={signature} tasks={tasks} now={now} open={open}
+        build={() => dayPlanPayload(tasks, date, now, findings, suggestions, learned)} signature={signature} tasks={tasks} now={now} open={open}
         minutesLabel="Tiempo sugerido" addTask={addPlanTask} isAdded={(task) => dayTitles.has(plain(task.title))} />
     </section>
   );

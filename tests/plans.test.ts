@@ -6,6 +6,7 @@ import { emotionFrom, levelsFromReading, rankEmotions, sameReader } from "../app
 import { fitness, navyFat, trendOf } from "../app/fitness";
 import { type BodyProfile, livePlans, mergePlans, newMeasure, plansFrom, putPlan, removePlan, type SavedAnalysis } from "../app/plans";
 import { feedbackLoops, leveragePoints } from "../app/saved-analyses";
+import { energyDay, recentDays } from "../app/training";
 import { fromLocalTime, settingsFrom, type WorkspaceData } from "../app/tasks";
 import { wellbeingFrom } from "../worker/wellbeing-data.mjs";
 
@@ -86,4 +87,18 @@ test("emotions: raw outputs become probabilities, levels, and survive the sync",
   assert.equal(rankEmotions(stored.emotion!)[0].name, "Alegría");
   assert.equal((wellbeingFrom({ checkins: [{ ...checkin, emotion: { scores: [1], valence: 0, arousal: 0 } }] }) as { checkins: typeof checkin[] }).checkins[0].emotion, undefined);
   assert.equal(sameReader([checkin, { ...checkin, emotion: undefined }], null).length, 1);
+});
+
+test("the energy of a day adds up what is known and tells nothing apart from zero", () => {
+  const exercise = { name: "Remo", sets: 3, reps: 12, load: 40, minutes: null, kcal: 80 };
+  const at = fromLocalTime("2026-12-14", "23:30");
+  let plans = putPlan(undefined, "workouts", { id: "w1", at, name: "Espalda", exercises: [exercise, { ...exercise, name: "Dominadas", kcal: null }], kcal: null, note: "", updatedAt: 1 });
+  plans = putPlan(plans, "walks", { id: "2026-12-14", at, kcal: 200, minutes: null, steps: null, updatedAt: 1 });
+  const today = energyDay(plans, "2026-12-14");
+  assert.deepEqual([today.exercise, today.walking, today.burned, today.eaten, today.empty], [80, 200, 280, null, false]);
+  assert.equal(energyDay(putPlan(plans, "workouts", { ...today.workouts[0], kcal: 310, updatedAt: 2 }), "2026-12-14").exercise, 310);
+  assert.deepEqual(recentDays(plans, at, 3).map(({ date, empty }) => [date, empty]), [["2026-12-14", false], ["2026-12-13", true], ["2026-12-12", true]]);
+  const removed = removePlan(plans, "walks", "2026-12-14", 5);
+  assert.equal(energyDay(mergePlans(plans, removed), "2026-12-14").walking, null);
+  assert.equal(plansFrom({ workouts: [{ id: "w2", at, name: "Sin ejercicios", exercises: [], updatedAt: 1 }], walks: [{ id: "other", at, kcal: 1, updatedAt: 1 }], meals: [{ id: "m", at, kcal: -5, updatedAt: 1 }] }), null);
 });

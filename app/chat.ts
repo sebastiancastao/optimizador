@@ -1,7 +1,7 @@
 import type { ChatActivity } from "./ai";
 import { live, type Wellbeing } from "./checkins";
 import { dayPayload, tasksForDay } from "./day";
-import { type Findings, patternsPayload } from "./patterns";
+import { type Findings, patternsBrief } from "./patterns";
 import {
   clientOf, dayKey, elapsed, fromLocalTime, newTask, setFinishTime, setTaskStatus, statusOf, type Task, type TaskFields, trackTask,
 } from "./tasks";
@@ -14,7 +14,9 @@ export type ChatMessage = { from: "user" | "pulso"; text: string; at: number };
 const CHAT_KEY = "pulso.chat.v1";
 const STORED_MESSAGES = 60;
 /** Messages sent with each question. The server accepts up to 24. */
-const SENT_MESSAGES = 16;
+const SENT_MESSAGES = 10;
+/** The last messages go whole; older ones, only their start. */
+const WHOLE_MESSAGES = 4;
 export const MESSAGE_LIMIT = 1500;
 
 export function readChat(): ChatMessage[] {
@@ -36,7 +38,7 @@ export function storeChat(messages: ChatMessage[]) {
 }
 
 /** What ChatGPT needs to know to answer: your day, your state, your habits and the conversation. */
-export function chatPayload(messages: ChatMessage[], tasks: Task[], wellbeing: Wellbeing | undefined, context: string, findings: Findings, now: number) {
+export function chatPayload(messages: ChatMessage[], tasks: Task[], wellbeing: Wellbeing | undefined, context: string, findings: Findings, now: number, knowledge: object | null = null) {
   const today = dayKey(now);
   const checkins = live(wellbeing, "checkins");
   const { fecha, momento, resumen, tareas } = dayPayload(tasks, tasksForDay(tasks, today, now), today, now);
@@ -44,9 +46,10 @@ export function chatPayload(messages: ChatMessage[], tasks: Task[], wellbeing: W
     fecha, momento, resumen, tareas,
     contextoDelUsuario: context || null,
     bienestar: { ...wellbeingPayload(tasks, wellbeing, now), ...historyPayload(tasks, checkins, live(wellbeing, "memories"), now) },
-    patrones: patternsPayload(findings),
+    patrones: patternsBrief(findings, 6),
+    ...(knowledge ? { conocimiento: knowledge } : {}),
     puntosDisponibles: pointsBalance(tasks, wellbeing, wellbeingPoints(tasks, checkins, now)).available,
-    mensajes: messages.slice(-SENT_MESSAGES).map(({ from, text }) => ({ de: from === "user" ? "usuario" : "pulso", texto: text.slice(0, 2000) })),
+    mensajes: messages.slice(-SENT_MESSAGES).map(({ from, text }, index, sent) => ({ de: from === "user" ? "usuario" : "pulso", texto: text.slice(0, index < sent.length - WHOLE_MESSAGES ? 300 : 2000) })),
   };
 }
 

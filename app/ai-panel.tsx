@@ -1,23 +1,28 @@
 "use client";
 
 import { AlertTriangle, ArrowRight, Check, CheckCircle2, Clock3, Info, Loader2, Plus, RefreshCw, Sparkles } from "lucide-react";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { type AIEntry, type AIKind, cachedInsight, hasAccessCode, type PlanTask, requestInsight, signatureOf } from "./ai";
+import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { type AIEntry, type AIInsight, type AIKind, backupReason, cachedInsight, hasAccessCode, type PlanTask, requestInsight, signatureOf } from "./ai";
 import SystemMap from "./system-map";
 import { durationLabel, goalLabel, type Task } from "./tasks";
 
 const toneIcons = { positive: CheckCircle2, warning: AlertTriangle, neutral: Info };
 
+/** An answer that is out of date is redone on its own at most this often: on a busy day the tasks change all the time. */
+const AUTO_EVERY = 6 * 60 * 60_000;
+
 /** The context the user wrote for the analyses. Every AI request carries it. */
 export const AnalysisContextText = createContext("");
 /** Builds the summary of your state for the analyses. New check-ins do not make an answer out of date. */
 export const WellbeingSummary = createContext<() => object | null>(() => null);
+/** What you study and what you could learn, for the analyses. */
+export const KnowledgeSummary = createContext<() => object | null>(() => null);
 
 /**
  * A card that asks ChatGPT about some data and shows the answer.
  * build() is only called on request; signature should change when the answer would.
  */
-export default function AIPanel({ kind, cacheKey, title, description, build, signature, tasks, now, open, minutesLabel, compact = false, empty, auto = false, addTask, isAdded }: {
+export default function AIPanel({ kind, cacheKey, title, description, build, signature, tasks, now, open, minutesLabel, compact = false, empty, auto = false, addTask, isAdded, extra }: {
   kind: AIKind; cacheKey: string; title: string; description: string;
   build: () => object; signature: string; tasks: Task[]; now: number; open: (id: string) => void;
   /** How to read the minutes of a recommended action, e.g. "Tiempo sugerido". */
@@ -30,6 +35,8 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   /** For proposed tasks (kind "plan"): adds one to the day, and tells whether it is already there. */
   addTask?: (task: PlanTask) => void;
   isAdded?: (task: PlanTask) => boolean;
+  /** What else to show of the answer. */
+  extra?: (result: AIInsight) => ReactNode;
 }) {
   const [savedEntry, setEntry] = useState<AIEntry | null>(null);
   const entry = empty ? null : savedEntry;
@@ -40,6 +47,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
   const autoTried = useRef("");
   const context = useContext(AnalysisContextText).trim();
   const wellbeing = useContext(WellbeingSummary);
+  const knowledge = useContext(KnowledgeSummary);
   // A new context makes the last answer out of date, like new data does.
   const hashed = signatureOf(signature + (context ? "\u0000" + context : ""));
 
@@ -58,7 +66,8 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
     setLoading(true);
     setError("");
     const bienestar = wellbeing();
-    const data = { ...build(), ...(context ? { contextoDelUsuario: context } : {}), ...(bienestar ? { bienestar } : {}) };
+    const conocimiento = knowledge();
+    const data = { ...build(), ...(context ? { contextoDelUsuario: context } : {}), ...(bienestar ? { bienestar } : {}), ...(conocimiento ? { conocimiento } : {}) };
     const reply = await requestInsight(kind, cacheKey, data, hashed, controller.signal, code);
     if (controller.signal.aborted) return;
     setLoading(false);
@@ -72,7 +81,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
 
   // One automatic try per version of the data, and only once the user unlocked the AI in this tab.
   useEffect(() => {
-    if (!auto || empty || loading || needsCode || (entry && !stale) || autoTried.current === cacheKey + hashed || !hasAccessCode()) return;
+    if (!auto || empty || loading || needsCode || (entry && (!stale || Date.now() - entry.at < AUTO_EVERY)) || autoTried.current === cacheKey + hashed || !hasAccessCode()) return;
     autoTried.current = cacheKey + hashed;
     void generate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -112,9 +121,10 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
       {empty && <p className="ai-empty">{empty}</p>}
       {!empty && !entry && !error && !loading && !needsCode && (
         <p className="ai-empty">{kind === "system" ? "El análisis incluye descripciones, clientes, pasos pendientes, tiempos y premios."
+          : kind === "learn" ? "ChatGPT propondrá conceptos y prácticas para tu trabajo. No busca en internet: para una investigación con fuentes, pídesela a Claude."
           : kind === "plan" ? "ChatGPT leerá tu contexto, tus patrones y tus rutinas para proponer tareas que todavía no haces."
           : "ChatGPT revisará estos datos y te dará conclusiones y próximos pasos."}{" "}
-          {auto ? "Los datos de tus tareas y tu bienestar se envían a OpenAI cuando pulsas el botón, o solos si ya desbloqueaste la IA en esta pestaña." : "Los datos de tus tareas y tu bienestar se envían a OpenAI solo cuando pulsas el botón."}</p>
+          {auto ? "Los datos de tus tareas y tu bienestar se envían a OpenAI (o a tu IA de respaldo, si la configuraste) cuando pulsas el botón, o solos si ya desbloqueaste la IA en esta pestaña." : "Los datos de tus tareas y tu bienestar se envían a OpenAI (o a tu IA de respaldo, si la configuraste) solo cuando pulsas el botón."}</p>
       )}
       {!entry && map}
       {loading && !entry && <div className="ai-skeleton" aria-hidden="true"><i /><i /><i /></div>}
@@ -164,6 +174,7 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
               })}
             </ul>
           )}
+          {extra?.(entry.result)}
           {entry.result.actions.length > 0 && (
             <>
               <h3 className="ai-subtitle">{kind === "system" ? "Cambios que puedes probar" : "Próximos pasos"}</h3>
@@ -189,7 +200,8 @@ export default function AIPanel({ kind, cacheKey, title, description, build, sig
               </ol>
             </>
           )}
-          <p className="ai-footnote">Generado con ChatGPT{entry.model ? " (" + entry.model + ")" : ""} · {goalLabel(entry.at, now)}. Revisa las recomendaciones antes de actuar.</p>
+          {entry.backup && <p className="ai-stale"><Info size={14} aria-hidden="true" />Respondió tu IA de respaldo, que es más limitada. {backupReason(entry.backup)}</p>}
+          <p className="ai-footnote">Generado con {entry.backup ? "la IA de respaldo" : "ChatGPT"}{entry.model ? " (" + entry.model + ")" : ""}{entry.usage && entry.usage.input > 0 && " · " + (entry.usage.input + entry.usage.output).toLocaleString("es-CO") + " tokens" + (entry.usage.cached ? " (" + entry.usage.cached.toLocaleString("es-CO") + " en caché)" : "")} · {goalLabel(entry.at, now)}. Revisa las recomendaciones antes de actuar.</p>
         </div>
       )}
     </section>

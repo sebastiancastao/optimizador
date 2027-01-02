@@ -16,6 +16,8 @@ export default function config(phase: string): NextConfig {
   const apiPort = process.env.PULSO_API_PORT || "8787";
   return {
     ...workerConfig,
+    // An analysis can take longer than the 30 seconds Next gives a rewrite, above all with a local model.
+    experimental: { proxyTimeout: 300_000 },
     async rewrites() {
       return [
         { source: "/api/workspace", destination: `http://127.0.0.1:${apiPort}/api/workspace` },

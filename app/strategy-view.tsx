@@ -4,6 +4,8 @@ import { AlertTriangle, Check, ChevronDown, Compass, Dices, Pencil, Plus, Shuffl
 import { type FormEvent, type PointerEvent, useMemo, useState } from "react";
 import { butterfly, type LoadDynamics, loadDynamics, MIN_WEEKS, regimeLabels, regimeOf } from "./chaos";
 import { newRecordId } from "./checkins";
+import { type StudySuggestion, topicsForStrategy } from "./knowledge";
+import { type KnowledgeActions, StudyCard } from "./knowledge-view";
 import { livePlans, type Plans, plansLimits, type Progress, type Strategy } from "./plans";
 import { chance, type Band, horizonLabels, horizonOf, MAX_MONTHS, measure, PATHS, percent, readStrategy, type StrategyReading, weightsOf } from "./strategy";
 import { dayKey, fromLocalTime, type Task, type TaskFields } from "./tasks";
@@ -283,9 +285,10 @@ function StrategyForm({ strategy, now, save, close }: { strategy?: Strategy; now
 
 // ---------- View ----------
 
-export default function StrategyView({ tasks, plans, now, saveStrategy, saveProgress, remove, add }: {
+export default function StrategyView({ tasks, plans, now, saveStrategy, saveProgress, remove, add, study, saveTopic }: {
   tasks: Task[]; plans: Plans | undefined; now: number; saveStrategy: (strategy: Strategy) => void; saveProgress: (progress: Progress) => void;
   remove: (kind: "strategies" | "progress", id: string) => void; add: (fields: TaskFields) => void;
+  study: StudySuggestion[]; saveTopic: KnowledgeActions["save"];
 }) {
   const strategies = useMemo(() => livePlans(plans, "strategies"), [plans]);
   const progress = useMemo(() => livePlans(plans, "progress"), [plans]);
@@ -297,6 +300,7 @@ export default function StrategyView({ tasks, plans, now, saveStrategy, saveProg
   const selected = strategies.find(({ id }) => id === openId) ?? strategies.at(-1);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const reading = useMemo(() => selected ? readStrategy(selected, progress, load, now) : null, [selected, progress, load, today]);
+  const skills = selected && topicsForStrategy([selected.name, selected.metric, selected.note, ...selected.options.map(({ name }) => name)].join(" "), study);
   const openTitles = new Set(tasks.filter(({ finishedAt }) => finishedAt === null).map(({ title }) => title));
   const editing = form?.id ? strategies.find(({ id }) => id === form.id) : undefined;
   return (
@@ -331,6 +335,8 @@ export default function StrategyView({ tasks, plans, now, saveStrategy, saveProg
           </section>
         );
       })}
+      {selected && skills && <StudyCard title={"Qué aprender para «" + selected.name + "»"} items={skills.items} save={saveTopic}
+        note={skills.related ? "Conocimientos del tipo de trabajo que nombra esta estrategia. La simulación no los cuenta: si cambian tu ritmo, se verá en tu avance." : "Nada en esta estrategia apunta a un tema concreto, así que son los que más te convienen en general."} />}
       <LoadCard load={load} />
     </div>
   );

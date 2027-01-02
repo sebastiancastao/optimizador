@@ -1,6 +1,7 @@
 import type { MemoryArea } from "./checkins";
+import type { KnowledgeArea } from "./plans";
 
-export type AIKind = "day" | "actions" | "system" | "plan";
+export type AIKind = "day" | "actions" | "system" | "plan" | "learn";
 export type AITone = "positive" | "warning" | "neutral";
 export type SystemModel = {
   relations: { fromId: string; toId: string; kind: "unblocks" | "improves" | "competes"; reason: string }[];
@@ -11,6 +12,11 @@ export type PlanTask = {
   title: string; client: string | null; category: "focus" | "admin" | "meetings" | "planning" | "personal";
   start: string | null; minutes: number | null; why: string; check: string;
 };
+/** Something to learn, proposed by the AI. */
+export type LearnTopic = {
+  title: string; client: string | null; area: KnowledgeArea; what: string; why: string; concepts: string[];
+  practice: { title: string; minutes: number; steps: string[] }; minutes: number; check: string;
+};
 export type AIInsight = {
   headline: string;
   summary: string;
@@ -18,9 +24,12 @@ export type AIInsight = {
   actions: { title: string; detail: string; taskId: string | null; minutes: number | null }[];
   system?: SystemModel;
   tasks?: PlanTask[];
+  topics?: LearnTopic[];
 };
 /** signature: what the data looked like when the analysis was made, to tell when it is out of date. */
-export type AIEntry = { result: AIInsight; at: number; signature: string; model?: string };
+export type AIEntry = { result: AIInsight; at: number; signature: string; model?: string; usage?: AIUsage; backup?: string };
+/** Tokens of one answer. cached: the part of the input that OpenAI charged at its lower price. */
+export type AIUsage = { input: number; cached: number; output: number };
 
 const CACHE_KEY = "pulso.ai.v1";
 const CACHE_LIMIT = 16;
@@ -94,14 +103,17 @@ export async function requestInsight(kind: AIKind, cacheKey: string, data: objec
   Promise<{ entry: AIEntry } | AIFailure> {
   const reply = await askAI<AIInsight>(kind, data, signal, code);
   if ("error" in reply) return reply;
-  const entry = { result: reply.result, at: Date.now(), signature, model: reply.model };
+  const entry = { result: reply.result, at: Date.now(), signature, model: reply.model, usage: reply.usage, backup: reply.backup };
   storeInsight(cacheKey, entry);
   return { entry };
 }
 
+/** Why the small open model answered instead of ChatGPT. */
+export const backupReason = (error: string) => error === "ai_unconfigured" ? "ChatGPT no está configurado." : errorMessages[error] ?? "ChatGPT no respondió.";
+
 export const requestChat = (data: object, signal?: AbortSignal, code?: string) => askAI<ChatReply>("chat", data, signal, code);
 
-async function askAI<T>(kind: AIKind | "chat", data: object, signal?: AbortSignal, code = tabCode): Promise<{ result: T; model?: string } | AIFailure> {
+async function askAI<T>(kind: AIKind | "chat", data: object, signal?: AbortSignal, code = tabCode): Promise<{ result: T; model?: string; usage?: AIUsage; backup?: string } | AIFailure> {
   try {
     if (code && !/^[A-Za-z0-9_@.!#$%&*+-]{1,128}$/.test(code)) return { error: "Código incorrecto. Revisa el código privado de Pulso.", needsCode: true };
     const response = await fetch("/api/ai", {
@@ -111,7 +123,7 @@ async function askAI<T>(kind: AIKind | "chat", data: object, signal?: AbortSigna
       body: JSON.stringify({ kind, data }),
       signal,
     });
-    const body = await response.json().catch(() => null) as { result?: T; model?: string; error?: string } | null;
+    const body = await response.json().catch(() => null) as { result?: T; model?: string; usage?: AIUsage; backup?: string; error?: string } | null;
     if (!response.ok || !body?.result) {
       if (body?.error === "ai_code_required") {
         tabCode = "";
@@ -123,7 +135,7 @@ async function askAI<T>(kind: AIKind | "chat", data: object, signal?: AbortSigna
       return { error: errorMessages[body?.error ?? ""] ?? "No se pudo contactar con ChatGPT. Inténtalo de nuevo en un momento." };
     }
     tabCode = code;
-    return { result: body.result, model: body.model };
+    return { result: body.result, model: body.model, usage: body.usage, backup: body.backup };
   } catch (error) {
     if ((error as Error)?.name === "AbortError") return { error: "" };
     return { error: "Sin conexión con el servidor. Revisa tu conexión e inténtalo de nuevo." };

@@ -6,6 +6,7 @@ import { fitness, measureInfo, measureKeys, type Trend, WEEKLY_EXERCISE } from "
 import type { Findings } from "./patterns";
 import { type BodyProfile, livePlans, type Measure, type MeasureKey, measureRanges, newMeasure, type Plans, plansLimits } from "./plans";
 import { dayKey, fromLocalTime, type Task } from "./tasks";
+import TrainingView, { type TrainingActions } from "./training-view";
 
 const number = (value: number, digits = 1) => value.toLocaleString("es-CO", { maximumFractionDigits: digits });
 const signed = (value: number) => (value > 0 ? "+" : value < 0 ? "−" : "") + number(Math.abs(value));
@@ -92,8 +93,8 @@ function TrendChart({ name, trend }: { name: MeasureKey; trend: Trend }) {
   );
 }
 
-export default function FitnessView({ tasks, plans, findings, now, saveMeasure, saveProfile, remove, addExercise }: {
-  tasks: Task[]; plans: Plans | undefined; findings: Findings; now: number; saveMeasure: (measure: Measure) => void; saveProfile: (profile: BodyProfile) => void; remove: (id: string) => void; addExercise: () => void;
+export default function FitnessView({ tasks, plans, findings, now, saveMeasure, saveProfile, saveWorkout, saveWalk, saveMeal, remove, addExercise }: TrainingActions & {
+  tasks: Task[]; plans: Plans | undefined; findings: Findings; now: number; saveMeasure: (measure: Measure) => void; saveProfile: (profile: BodyProfile) => void; addExercise: () => void;
 }) {
   const measures = useMemo(() => livePlans(plans, "measures"), [plans]);
   const profile = livePlans(plans, "profile")[0] ?? null;
@@ -115,6 +116,7 @@ export default function FitnessView({ tasks, plans, findings, now, saveMeasure, 
   const [all, setAll] = useState(false);
   return (
     <div className="wellbeing fitness-view">
+      <TrainingView plans={plans} now={now} saveWorkout={saveWorkout} saveWalk={saveWalk} saveMeal={saveMeal} remove={remove} />
       <MeasureForm now={now} last={history[0]} save={saveMeasure} />
       <ProfileForm key={profile?.updatedAt ?? 0} profile={profile} save={saveProfile} />
       {measures.length > 0 && <div className="fitness-facts">{facts.map(({ label, value, detail }) => <div className="card metric" key={label}><div className="metric-label">{label}</div><div className="metric-value">{value}</div><div className="metric-detail">{detail}</div></div>)}</div>}
@@ -135,9 +137,9 @@ export default function FitnessView({ tasks, plans, findings, now, saveMeasure, 
       </section>
       {history.length > 0 && <section className="card record-list" aria-labelledby="measures-heading"><h2 id="measures-heading">Medidas registradas</h2>
         <ul>{history.slice(0, all ? undefined : 8).map((item) => <li key={item.id}><time>{dayKey(item.at)}</time><span>{measureKeys.flatMap((key) => item[key] === null ? [] : [measureInfo[key].label + " " + number(item[key]!) + " " + measureInfo[key].unit]).join(" · ")}{item.note && <small>{item.note}</small>}</span>
-          <button className="icon-button" aria-label={"Borrar las medidas del " + dayKey(item.at)} onClick={() => remove(item.id)}><Trash2 size={16} /></button></li>)}</ul>
+          <button className="icon-button" aria-label={"Borrar las medidas del " + dayKey(item.at)} onClick={() => remove("measures", item.id)}><Trash2 size={16} /></button></li>)}</ul>
         {history.length > 8 && <button className="link-button" onClick={() => setAll(!all)}>{all ? "Ver menos" : "Ver las " + history.length}</button>}</section>}
-      <p className="ai-footnote">Son estimaciones para adultos, no un diagnóstico. Tus medidas se guardan con tus tareas y no se envían a OpenAI.</p>
+      <p className="ai-footnote">Son estimaciones para adultos, no un diagnóstico. Tus medidas, entrenamientos y calorías se guardan con tus tareas y no se envían a OpenAI.</p>
     </div>
   );
 }

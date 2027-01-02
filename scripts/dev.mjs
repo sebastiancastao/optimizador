@@ -11,7 +11,7 @@ serve((request) => {
   const path = new URL(request.url).pathname;
   if (path === "/api/workspace") return workspaceApi(request, process.env);
   if (path === "/api/ai") {
-    if (!process.env.OPENAI_API_KEY) loadEnv();
+    if (!process.env.OPENAI_API_KEY || !process.env.AI_BACKUP_URL) loadEnv();
     return aiApi(request, process.env);
   }
   return new Response(null, { status: 404 });

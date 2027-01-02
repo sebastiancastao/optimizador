@@ -2,14 +2,14 @@
 
 import { AlertTriangle, Check, Loader2, MessageCircle, Plus, SendHorizontal, Trash2, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { type ChatActivity, type ChatReply, requestChat } from "./ai";
+import { backupReason, type ChatActivity, type ChatReply, requestChat } from "./ai";
 import { type ChatMessage, MESSAGE_LIMIT, readChat, storeChat } from "./chat";
 import { durationLabel } from "./tasks";
 
 /** What was recorded from a message, with a way back. */
 export type Recorded = { labels: string[]; undo: () => void };
 
-type Extra = { recorded?: Recorded; undone?: boolean; planned: ChatActivity[]; added: string[] };
+type Extra = { backup?: string; recorded?: Recorded; undone?: boolean; planned: ChatActivity[]; added: string[] };
 
 const starters = ["Te cuento qué estoy haciendo", "¿Cómo va mi día como sistema?", "Dormí mal y estoy sin energía"];
 
@@ -67,7 +67,7 @@ export default function ChatPanel({ build, record, add }: {
     const recorded = record(answer.result);
     setExtras((current) => ({
       ...current,
-      [reply.at]: { recorded, planned: answer.result.activities.filter(({ state }) => state === "planned"), added: [] },
+      [reply.at]: { backup: answer.backup, recorded, planned: answer.result.activities.filter(({ state }) => state === "planned"), added: [] },
     }));
   }
 
@@ -108,7 +108,7 @@ export default function ChatPanel({ build, record, add }: {
           </header>
           <div className="chat-messages" role="log" aria-live="polite">
             {messages.length === 0 && (
-              <p className="chat-note">Dime qué hiciste, qué estás haciendo o cómo te sientes. Tus mensajes, tareas y registros de bienestar se envían a OpenAI para responderte.</p>
+              <p className="chat-note">Dime qué hiciste, qué estás haciendo o cómo te sientes. Tus mensajes, tareas y registros de bienestar se envían a OpenAI (o a tu IA de respaldo, si la configuraste) para responderte.</p>
             )}
             {messages.map((message) => {
               const extra = extras[message.at];
@@ -116,6 +116,7 @@ export default function ChatPanel({ build, record, add }: {
                 <div key={message.at + message.from} className={"chat-message " + message.from}>
                   <span className="sr-only">{message.from === "user" ? "Tú: " : "Pulso: "}</span>
                   <p>{message.text}</p>
+                  {extra?.backup && <p className="chat-note">Respondió tu IA de respaldo, que no guarda cómo estás: anótalo en <a className="link-button" href="#bienestar">Bienestar</a>. {backupReason(extra.backup)}</p>}
                   {extra?.recorded && (
                     <div className="chat-recorded">
                       <span><Check size={13} aria-hidden="true" />{extra.undone ? "Deshecho" : extra.recorded.labels.join(" · ")}</span>

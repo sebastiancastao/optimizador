@@ -48,7 +48,7 @@ test("each relation is checked against the user's own days", () => {
 test("loops close, and their kind comes from their signs", () => {
   const { loops } = dynamics(tasks, checkins, now);
   const kinds = Object.fromEntries(loops.map(({ id, kind }) => [id, kind]));
-  assert.deepEqual(kinds, { energy: "reinforcing", momentum: "reinforcing", burnout: "reinforcing", effort: "balancing", delegation: "balancing", rework: "reinforcing", learning: "reinforcing" });
+  assert.deepEqual(kinds, { energy: "reinforcing", momentum: "reinforcing", burnout: "reinforcing", effort: "balancing", delegation: "balancing", rework: "reinforcing", learning: "reinforcing", knowledge: "reinforcing" });
   // Nothing was delegated, so there is nothing to say about those loops.
   assert.equal(loops.find(({ id }) => id === "rework")!.score, null);
 });

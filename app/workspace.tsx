@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  Activity, Bot, Building2, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
+  Activity, Bot, BookOpen, Building2, CalendarDays, ChartColumn, ChartNoAxesGantt, Check, CheckCircle2, ChevronDown, ChevronRight, ClipboardList,
   Clock3, Compass, Copy, Dumbbell, FileText, Flag, Gift, HeartPulse, Layers, LayoutGrid, ListChecks, Lock, Mail, MoreHorizontal,
   Pause, Pencil, Play, Plus, RotateCcw, ScanText, ShieldAlert, ShieldCheck, Sparkles, Square, Target, Timer, Trash2, UserRound, Users, Waypoints, X, Zap,
 } from "lucide-react";
@@ -14,7 +14,7 @@ import ActionRecommendations from "./action-recommendations";
 import { parallelPlan } from "./agent-parallel";
 import AgentParallelCard from "./agent-parallel-card";
 import type { ChatActivity, ChatReply } from "./ai";
-import { AnalysisContextText, WellbeingSummary } from "./ai-panel";
+import { AnalysisContextText, KnowledgeSummary, WellbeingSummary } from "./ai-panel";
 import Analysis from "./analysis";
 import { applyActivities, chatPayload, plannedFields, undoActivities } from "./chat";
 import ChatPanel, { type Recorded } from "./chat-panel";
@@ -32,13 +32,16 @@ import { useCompanion } from "./companion";
 import { DAY, dayHeading, dayWord, focusOnDay, tasksForDay } from "./day";
 import { DayNav, DayOverview, type DayScope } from "./day-nav";
 import { dayOrder, moveInOrder } from "./day-order";
-import { dayPlan } from "./day-plan";
+import { dayPlan, type DaySuggestion } from "./day-plan";
 import DayPlanCard, { DayOrderCard } from "./day-plan-card";
 import FitnessView from "./fitness-view";
+import { knowledgePayload, studySuggestions } from "./knowledge";
+import { learnFrom, recordAnswer, recordShown } from "./learning";
+import KnowledgeView from "./knowledge-view";
 import HandwritingReader from "./handwriting-reader";
 import ParallelTimeline from "./parallel-timeline";
 import { systemFindings } from "./patterns";
-import { livePlans, type PlanKind, type Plans, putPlan, removePlan } from "./plans";
+import { type DayOutcome, livePlans, type Offer, type PlanKind, type Plans, putPlan, removePlan, type StudyTopic } from "./plans";
 import PrizesView from "./prizes-view";
 import { type QualityLinks, qualityLinks, type QualityOption, qualityOptions, qualityState, qualityTaskFields, reviewOf } from "./quality";
 import QualityPanel from "./quality-dialog";
@@ -69,6 +72,7 @@ const navigation = [
   { id: "tareas", label: "Mis tareas", icon: ListChecks },
   { id: "sistema", label: "Mi sistema", icon: Waypoints },
   { id: "estrategia", label: "Estrategia", icon: Compass },
+  { id: "conocimiento", label: "Conocimiento", icon: BookOpen },
   { id: "bienestar", label: "Bienestar", icon: HeartPulse },
   { id: "fitness", label: "Fitness", icon: Dumbbell },
   { id: "recompensas", label: "Recompensas", icon: Gift },
@@ -447,6 +451,19 @@ export default function Workspace() {
     commit((items) => [created, ...items], timestamp);
     setNow(timestamp);
     setToast("Tarea añadida al día.", { label: "Abrir", run: () => setOverlay({ kind: "task", id: created.id }) });
+    return created.id;
+  }
+
+  const savedOutcomes = () => livePlans(latestData().settings?.plans, "outcomes");
+  const saveOutcome = (outcome: DayOutcome) => updatePlans((current) => putPlan(current, "outcomes", outcome));
+  const answerSuggestion = (day: string, item: DaySuggestion, state: Offer["state"], taskId: string | null = null) =>
+    saveOutcome(recordAnswer(savedOutcomes(), day, item, state, taskId, Date.now()));
+
+  /** Keeps a topic to study and, when asked, adds its task. */
+  function saveTopic(topic: StudyTopic, task?: TaskFields) {
+    updatePlans((current) => putPlan(current, "topics", topic));
+    if (task) addSuggested(task);
+    else setToast("Guardado en tu conocimiento.");
   }
 
   /** One click from a finished agent task to its review: creates it, or opens the one that exists. */
@@ -610,6 +627,11 @@ export default function Workspace() {
   const reading = pendingReading(checkins, now);
   const companion = useCompanion(tasks, checkins, now, putCheckin);
   const analysisContext = data.settings?.context?.text ?? "";
+  const topics = useMemo(() => livePlans(plans, "topics"), [plans]);
+  const outcomes = useMemo(() => livePlans(plans, "outcomes"), [plans]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const study = useMemo(() => studySuggestions(tasks, now, { context: analysisContext, topics, limit: 24 }), [tasks, topics, analysisContext, patternClock]);
+  const knowledge = () => knowledgePayload(tasks, topics, study, Date.now());
   const plan = parallelPlan(tasks, now, { findings, context: analysisContext });
   const agentCard = plan && (
     <AgentParallelCard plan={plan} now={now} start={(id) => track(id, "start")} open={(id) => setOverlay({ kind: "task", id })}
@@ -622,8 +644,9 @@ export default function Workspace() {
   const dayTasks = tasksForDay(tasks, date, now);
   const clientTargets = data.settings?.clientTargets;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const daySuggestions = useMemo(() => dayPlan(tasks, date, now, { findings, context: analysisContext, targets: clientTargets }),
-    [tasks, date, findings, analysisContext, clientTargets, patternClock]);
+  const daySuggestions = useMemo(() => dayPlan(tasks, date, now, { findings, context: analysisContext, targets: clientTargets, topics, outcomes }),
+    [tasks, date, findings, analysisContext, clientTargets, topics, outcomes, patternClock]);
+  const learned = useMemo(() => learnFrom(outcomes, tasks, date), [outcomes, tasks, date]);
   const manualOrder = data.settings?.dayOrders?.[date]?.ids;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const suggestedOrder = useMemo(() => dayOrder(tasks, date, now, { findings, context: analysisContext, manual: manualOrder }),
@@ -677,7 +700,8 @@ export default function Workspace() {
     tareas: "Registra lo que haces y fija una hora meta para terminar.",
     sistema: "Mira cómo se mueven entre sí tu cuerpo, tu mente, tu trabajo y tu calidad.",
     estrategia: "Decide a mediano y largo plazo con teoría de juegos, simulaciones y tu propio ritmo.",
-    fitness: "Anota tus medidas y mira cómo cambian junto con tu ejercicio, tu energía y tu trabajo.",
+    fitness: "Anota tus entrenamientos, tus calorías y tus medidas, y mira cómo cambian junto con tu energía y tu trabajo.",
+    conocimiento: "Descubre qué estudiar para mejorar tu forma de trabajar y practícalo en tus propias tareas.",
     bienestar: "Tu cuerpo, tu mente y tu trabajo son un solo sistema. Mira cómo se afectan.",
     recompensas: "Cambia tus puntos por cosas que disfrutas.",
     clientes: "Distingue a tus clientes por color y revisa sus tareas en un solo lugar.",
@@ -694,6 +718,7 @@ export default function Workspace() {
     <ClientsContext.Provider value={registry}>
     <AnalysisContextText.Provider value={analysisContext}>
     <WellbeingSummary.Provider value={() => wellbeing ? { ...wellbeingPayload(tasks, wellbeing, now), ...historyPayload(tasks, checkins, live(wellbeing, "memories"), now) } : null}>
+    <KnowledgeSummary.Provider value={knowledge}>
     <div className="workspace">
       <aside className="sidebar">
         <a href="#resumen" className="brand" aria-label="Pulso, ir al resumen">
@@ -756,7 +781,12 @@ export default function Workspace() {
                   {date >= today && <DayOrderCard order={suggestedOrder} date={date} now={now} open={openTask} start={(id) => track(id, "start")}
                     reorder={(ids) => saveDayOrder(date, ids)} />}
                   {date >= today && <DayPlanCard suggestions={daySuggestions} tasks={tasks} findings={findings} date={date} now={now}
-                    add={addSuggested} open={openTask} />}
+                    add={(fields, item) => { const id = addSuggested(fields); if (item) answerSuggestion(date, item, "added", id); }} open={openTask} learned={learned}
+                    shown={(items) => { const outcome = recordShown(savedOutcomes(), date, items, Date.now()); if (outcome) saveOutcome(outcome); }}
+                    dismiss={(item) => {
+                      answerSuggestion(date, item, "dismissed");
+                      setToast("No la verás más en este día. Pulso lo tendrá en cuenta.", { label: "Deshacer", run: () => answerSuggestion(date, item, "shown") });
+                    }} />}
                   {date === today && <SystemInsights findings={findings} open={openTask} compact />}
                   <DayOverview tasks={tasks} dayTasks={dayTasks} date={date} now={now} edit={openTask} />
                   <ParallelTimeline tasks={tasks} now={now} date={date} compact edit={openTask} track={track} />
@@ -778,16 +808,20 @@ export default function Workspace() {
             </div>
           )}
           {view === "sistema" && <SystemView tasks={tasks} checkins={checkins} memories={live(wellbeing, "memories")} findings={findings} context={analysisContext} now={now}
-            open={openTask} add={addSuggested} createQuality={createQualityTask} analyses={livePlans(plans, "analyses")} removeAnalysis={(id) => dropPlan("analyses", id, "Análisis eliminado.")} />}
-          {view === "estrategia" && <StrategyView tasks={tasks} plans={plans} now={now} add={addSuggested}
+            open={openTask} add={addSuggested} createQuality={createQualityTask} analyses={livePlans(plans, "analyses")} removeAnalysis={(id) => dropPlan("analyses", id, "Análisis eliminado.")} study={study[0]} />}
+          {view === "estrategia" && <StrategyView tasks={tasks} plans={plans} now={now} add={addSuggested} study={study} saveTopic={saveTopic}
             saveStrategy={(strategy) => { updatePlans((current) => putPlan(current, "strategies", strategy)); setToast("Estrategia guardada."); }}
             saveProgress={(progress) => { updatePlans((current) => putPlan(current, "progress", progress)); setToast("Avance guardado. La simulación ya parte de ahí."); }}
             remove={(kind, id) => dropPlan(kind, id, kind === "strategies" ? "Estrategia eliminada." : "Avance eliminado.")} />}
           {view === "fitness" && <FitnessView tasks={tasks} plans={plans} findings={findings} now={now}
             saveMeasure={(measure) => { updatePlans((current) => putPlan(current, "measures", measure)); setToast("Medidas guardadas."); }}
             saveProfile={(profile) => { updatePlans((current) => putPlan(current, "profile", profile)); setToast("Perfil guardado."); }}
-            remove={(id) => dropPlan("measures", id, "Medidas eliminadas.")}
+            saveWorkout={(workout) => { updatePlans((current) => putPlan(current, "workouts", workout)); setToast("Entrenamiento guardado."); }}
+            saveWalk={(walk) => { updatePlans((current) => putPlan(current, "walks", walk)); setToast("Caminata guardada."); }}
+            saveMeal={(meal) => { updatePlans((current) => putPlan(current, "meals", meal)); setToast("Consumo guardado."); }}
+            remove={(kind, id) => dropPlan(kind, id, { measures: "Medidas eliminadas.", workouts: "Entrenamiento eliminado.", walks: "Caminata eliminada.", meals: "Consumo eliminado." }[kind])}
             addExercise={() => setOverlay({ kind: "task", draft: { title: "Ejercicio", category: "personal", effort: 45 } })} />}
+          {view === "conocimiento" && <KnowledgeView tasks={tasks} plans={plans} suggestions={study} context={analysisContext} now={now} save={saveTopic} open={openTask} remove={(id) => dropPlan("topics", id, "Tema eliminado.")} />}
           {view === "bienestar" && <WellbeingView tasks={tasks} wellbeing={wellbeing} index={index} now={now} companion={companion} open={openTask}
             saveCheckin={saveCheckin} forget={forget} />}
           {view === "recompensas" && <PrizesView wellbeing={wellbeing} balance={pointsBalance(tasks, wellbeing, bonus)} bonus={bonus} now={now}
@@ -804,7 +838,7 @@ export default function Workspace() {
           {view === "automatizacion" && <Radar suggestions={suggestions} savedMinutes={savedMinutes} openAgent={openAgent} expanded />}
           {view === "analisis" && <Analysis tasks={tasks} now={now} edit={openTask} start={(id) => track(id, "start")}
             clientTargets={data.settings?.clientTargets ?? {}} saveClientTargets={saveClientTargets} findings={findings}
-            context={analysisContext} saveContext={saveContext} reportBottleneck={reportBottleneck} add={addSuggested} />}
+            context={analysisContext} saveContext={saveContext} reportBottleneck={reportBottleneck} add={addSuggested} study={study} saveTopic={saveTopic} />}
         </main>
       </div>
 
@@ -863,13 +897,14 @@ export default function Workspace() {
         setToast("Tarea marcada para un agente de IA.");
       }} />}
       <ChatPanel record={recordChat} add={(activity: ChatActivity) => addSuggested(plannedFields(activity))}
-        build={(messages) => chatPayload(messages, latestData().tasks, latestData().settings?.wellbeing, analysisContext, findings, Date.now())} />
+        build={(messages) => chatPayload(messages, latestData().tasks, latestData().settings?.wellbeing, analysisContext, findings, Date.now(), knowledge())} />
       <div className="toast-region" role="status" aria-live="polite">{toast && (
         <div className="toast"><CheckCircle2 size={19} />{toast.message}
           {toast.action && <button className="toast-action" onClick={() => { setToastState(null); toast.action!.run(); }}>{toast.action.label}</button>}
         </div>
       )}</div>
     </div>
+    </KnowledgeSummary.Provider>
     </WellbeingSummary.Provider>
     </AnalysisContextText.Provider>
     </ClientsContext.Provider>

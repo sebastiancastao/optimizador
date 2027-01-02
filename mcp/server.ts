@@ -25,10 +25,13 @@ import { loadDynamics } from "../app/chaos";
 import { emotionText } from "../app/emotions";
 import { fitness, fitnessPayload } from "../app/fitness";
 import {
-  type BodyProfile, livePlans, type MeasureKey, measureRanges, newMeasure, type PlanKind, type Plans, plansFrom, plansLimits, putPlan, type SavedAnalysis, type Strategy,
+  type BodyProfile, energyRanges, type Exercise, type KnowledgeArea, livePlans, type Meal, type MeasureKey, measureRanges, newMeasure, type PlanKind, type Plans, plansFrom, plansLimits, putPlan, type SavedAnalysis, type Strategy, type StudyTopic, type TopicStatus, type Walk, type Workout,
 } from "../app/plans";
 import { analysisPayload } from "../app/saved-analyses";
+import { learnedPayload, learnFrom } from "../app/learning";
+import { areaLabels, catalogTopic, knowledgePayload, studySuggestions, suggestionPayload, topicPayload, topicsForStrategy } from "../app/knowledge";
 import { strategyPayload } from "../app/strategy";
+import { type EnergyDay, energyDay, energyDayPayload, recentDays } from "../app/training";
 import { newRecordId } from "../app/checkins";
 import { pointsBalance, wellbeingPayload, wellbeingPoints } from "../app/wellbeing";
 import { historyPayload } from "../app/wellbeing-history";
@@ -88,6 +91,11 @@ async function savePlans(env: Env, settings: WorkspaceSettings | undefined, plan
 function checked<K extends PlanKind>(kind: K, record: { id: string }, hint: string) {
   if (!plansFrom({ [kind]: [record] })) throw new PulsoError(hint);
 }
+
+const suggestionsOf = (tasks: Task[], settings: WorkspaceSettings | undefined, now: number, client?: string) =>
+  studySuggestions(tasks, now, { context: contextOf(settings), topics: livePlans(settings?.plans, "topics"), limit: 24, client });
+const knowledgeOf = (tasks: Task[], settings: WorkspaceSettings | undefined, now: number) =>
+  knowledgePayload(tasks, livePlans(settings?.plans, "topics"), suggestionsOf(tasks, settings, now), now);
 
 /** Uploads the tasks that changed between two snapshots, with their status history updated. */
 async function save(env: Env, previous: Task[], next: Task[], now: number) {
@@ -214,6 +222,8 @@ export function createServer(env: Env) {
       "Si el usuario pide un análisis sistémico de un tema, reúne antes sus datos (pulso_analisis_sistemico, pulso_bienestar, pulso_productividad…), " +
         "piensa en variables, relaciones y ciclos, y guárdalo con pulso_crear_analisis_sistemico para que lo vea en «Mi sistema».",
       "Las estrategias a mediano y largo plazo (pulso_estrategias, pulso_guardar_estrategia) se simulan con los números del usuario: pregúntalos, no los inventes.",
+      "Para saber qué le conviene aprender al usuario usa pulso_conocimiento. Si pide investigar un tema, busca fuentes fiables, ábrelas y guarda el resultado con pulso_guardar_conocimiento; no cites fuentes que no hayas leído.",
+      "Los ejercicios de un entrenamiento, las calorías quemadas (en ejercicio y caminando) y las consumidas se anotan con pulso_registrar_entrenamiento_y_calorias; pulso_fitness los muestra.",
       "Usa los ids que devuelven las herramientas; no los inventes. Antes de cambiar o terminar una tarea, confirma con el usuario si hay ambigüedad.",
       "Eliminar una tarea no se puede deshacer: confirma siempre con el usuario cuál es antes de usar pulso_eliminar_tarea.",
     ].join("\n"),
@@ -323,6 +333,7 @@ export function createServer(env: Env) {
       ventanaDias: findings.windowDays,
       diasDeTrabajo: findings.workDays,
       habitosRegistrados: findings.habitsFound,
+      conocimiento: knowledgeOf(tasks, settings, now),
       acciones: findings.actions.map(({ title, detail, tone, taskId }) => ({
         titulo: title, detalle: detail, tono: { positive: "positivo", warning: "alerta", neutral: "neutral" }[tone], tareaId: taskId,
       })),
@@ -362,7 +373,7 @@ export function createServer(env: Env) {
     description: "Tareas sistémicas sugeridas para un día (hoy por defecto, o uno futuro), con hora, duración, por qué y cómo comprobarlo. " +
       "«loQueYaFunciona»: hábitos, rutinas y patrones que el historial asocia con más productividad, puestos a su mejor hora. " +
       "«masAllaDeTuRutina»: cambios al sistema que el usuario aún no hace (revisar entregas de agentes, plantillas para lo que se desvía, " +
-      "delegar a agentes, clientes desatendidos, revisión semanal). «ordenSugerido»: en qué orden hacer las tareas abiertas del día y por qué " +
+      "delegar a agentes, clientes desatendidos, revisión semanal, qué estudiar). «ordenSugerido»: en qué orden hacer las tareas abiertas del día y por qué " +
       "(agentes primero, lo urgente y profundo en las mejores horas, revisiones cuando termina el agente, tareas cortas agrupadas). " +
       "Si el usuario eligió su propio orden para el día, «ordenSugerido» lo sigue y «ordenPropio» es true. " +
       "Incluye el contexto del usuario para proponer además ideas nuevas. Todo son propuestas: no crea ninguna tarea.",
@@ -375,7 +386,8 @@ export function createServer(env: Env) {
     if (date < dayKey(now)) throw new PulsoError("Las sugerencias son para hoy o un día futuro.");
     const context = contextOf(settings);
     const findings = systemFindings(tasks, now, live(settings?.wellbeing, "checkins"));
-    const suggestions = dayPlan(tasks, date, now, { findings, context, targets: settings?.clientTargets ?? {} });
+    const outcomes = livePlans(settings?.plans, "outcomes");
+    const suggestions = dayPlan(tasks, date, now, { findings, context, targets: settings?.clientTargets ?? {}, topics: livePlans(settings?.plans, "topics"), outcomes });
     const order = dayOrder(tasks, date, now, { findings, context, manual: settings?.dayOrders?.[date]?.ids });
     const show = (item: (typeof suggestions)[number]) => ({
       titulo: item.title,
@@ -395,7 +407,8 @@ export function createServer(env: Env) {
       ...orderSummary(order),
       loQueYaFunciona: suggestions.filter((item) => item.group === "works").map(show),
       masAllaDeTuRutina: suggestions.filter((item) => item.group === "beyond").map(show),
-      paraElAgente: "Además de estas, propone 2 a 4 tareas sistémicas nuevas que no estén en el historial ni en esta lista: que eliminen la causa de un trabajo " +
+      respuestaASugerencias: learnedPayload(learnFrom(outcomes, tasks, date)),
+      paraElAgente: "respuestaASugerencias dice qué propuestas suele hacer el usuario y cuáles rechaza: tenlo en cuenta. Además de estas, propone 2 a 4 tareas sistémicas nuevas que no estén en el historial ni en esta lista: que eliminen la causa de un trabajo " +
         "repetido, conviertan trabajo manual en sistema o agente, cierren un ciclo de retroalimentación o inviertan en los objetivos del contexto. " +
         "Preséntalas todas como propuestas y no crees ninguna sin que el usuario la elija. Si elige una, usa pulso_crear_tarea con su hora como " +
         "inicioPrevisto; si tiene tareaExistenteId, no la dupliques.",
@@ -565,9 +578,13 @@ export function createServer(env: Env) {
     const strategies = id ? all.filter((item) => item.id === id) : all;
     if (id && !strategies.length) throw new PulsoError("No existe una estrategia con id «" + id + "».");
     const load = loadDynamics(tasks, now);
+    const study = suggestionsOf(tasks, settings, now);
     return {
       cargaSemanal: { semanasMedidas: load.weeks.length, reaccion: load.reaction === null ? null : Math.round(load.reaction * 100) / 100, horasHabituales: load.usual === null ? null : Math.round(load.usual) },
-      estrategias: strategies.map((item) => strategyPayload(item, livePlans(settings?.plans, "progress"), load, now)),
+      estrategias: strategies.map((item) => {
+        const { related, items } = topicsForStrategy([item.name, item.metric, item.note, ...item.options.map(({ name }) => name)].join(" "), study);
+        return { ...strategyPayload(item, livePlans(settings?.plans, "progress"), load, now), queAprender: { relacionadoConLaEstrategia: related, temas: items.map(suggestionPayload) } };
+      }),
     };
   }));
 
@@ -631,12 +648,79 @@ export function createServer(env: Env) {
     return { guardado: true, ...strategyPayload(stored, livePlans(saved.settings?.plans, "progress"), loadDynamics(saved.tasks, now), now) };
   }));
 
+  // ---------- Knowledge ----------
+
+  server.registerTool("pulso_conocimiento", {
+    title: "Qué estudiar y qué sabe el usuario",
+    description: "Qué le conviene aprender al usuario según su contexto y sus tareas de 60 días (conceptos, por qué, práctica y fuentes), los temas que guardó con su avance y lo que aprendió. " +
+      "Las sugerencias vienen de un catálogo general: no miden lo que sabe. Solo lee.",
+    inputSchema: { cliente: z.string().trim().min(1).optional().describe("Solo sugerencias y temas de este cliente") },
+    annotations: read,
+  }, tool(async ({ cliente }: { cliente?: string }) => {
+    const now = Date.now();
+    const { tasks, settings } = await request(env, "GET");
+    const mine = (topic: StudyTopic) => !cliente || topic.client?.toLocaleLowerCase("es") === cliente.toLocaleLowerCase("es");
+    return {
+      contextoDelUsuario: contextOf(settings) || null, resumen: knowledgeOf(tasks, settings, now),
+      sugerencias: suggestionsOf(tasks, settings, now, cliente).slice(0, 12).map(suggestionPayload),
+      temasGuardados: livePlans(settings?.plans, "topics").filter(mine).map((topic) => topicPayload(topic, tasks, now)),
+      paraElAgente: "Puedes proponer temas más específicos a partir de las tareas del usuario. Preséntalos para que elija y guarda los elegidos con pulso_guardar_conocimiento. Si quiere la tarea, créala con pulso_crear_tarea " +
+        "usando los títulos exactos «Estudiar: <tema>» (categoría personal) o «Aplicar: <título de la práctica>»: así Pulso mide el tiempo y el avance.",
+    };
+  }));
+
+  server.registerTool("pulso_guardar_conocimiento", {
+    title: "Guardar tema de estudio o investigación",
+    description: "Guarda en «Conocimiento» un tema para aprender, el resultado de una investigación con sus fuentes, o su avance (estado, lo aprendido). Con «id» cambia uno guardado o acepta una sugerencia de pulso_conocimiento; " +
+      "lo que no envíes se conserva. En «fuentes» pon solo páginas que hayas abierto. En «aprendido» pon solo lo que haya dicho el usuario. No crea tareas.",
+    inputSchema: {
+      id: z.string().optional(), titulo: z.string().trim().min(1).max(plansLimits.topic).optional().describe("Obligatorio si el tema es nuevo"),
+      area: z.enum(Object.keys(areaLabels) as [KnowledgeArea, ...KnowledgeArea[]]).optional().describe("dev = programación y vibe coding, mobile = apps móviles, seo = SEO, IA y PR digital, system = forma de trabajar, other = otros"),
+      cliente: z.string().trim().max(60).nullable().optional(), estado: z.enum(["por_estudiar", "estudiando", "aplicado", "dominado"]).optional(),
+      queEs: z.string().trim().max(plansLimits.detail).optional(), porQue: z.string().trim().max(1000).optional().describe("Qué tareas o bloqueos del usuario lo piden"),
+      conceptos: z.array(z.string().trim().min(1).max(plansLimits.concept)).max(plansLimits.concepts).optional(),
+      practica: z.object({ titulo: z.string().trim().min(1).max(plansLimits.practice), minutos: z.number().int().min(5).max(240), pasos: z.array(z.string().trim().min(1).max(plansLimits.step)).max(plansLimits.steps) }).optional().describe("Ejercicio sobre su propio trabajo"),
+      minutosDeEstudio: z.number().int().min(5).max(240).optional(), comoComprobarlo: z.string().trim().max(300).optional(),
+      hallazgos: z.string().trim().max(plansLimits.findings).optional().describe("Resumen de la investigación, con lo que es incierto"),
+      fuentes: z.array(z.object({ titulo: z.string().trim().min(1).max(plansLimits.sourceTitle), url: z.string().trim().max(plansLimits.url).regex(/^https:\/\/[^\s<>"]+$/) })).max(plansLimits.sources).optional(),
+      aprendido: z.string().trim().max(plansLimits.learned).optional(),
+    },
+    annotations: write,
+  }, tool(async (args: {
+    id?: string; titulo?: string; area?: KnowledgeArea; cliente?: string | null; estado?: "por_estudiar" | "estudiando" | "aplicado" | "dominado"; queEs?: string; porQue?: string; conceptos?: string[];
+    practica?: { titulo: string; minutos: number; pasos: string[] }; minutosDeEstudio?: number; comoComprobarlo?: string; hallazgos?: string; fuentes?: { titulo: string; url: string }[]; aprendido?: string;
+  }) => {
+    const now = Date.now();
+    const { tasks, settings } = await request(env, "GET");
+    const saved = livePlans(settings?.plans, "topics");
+    const previous = args.id ? saved.find(({ id }) => id === args.id) ?? suggestionsOf(tasks, settings, now, args.cliente || undefined).find(({ topic }) => topic.id === args.id)?.topic ?? catalogTopic(args.id, now) : undefined;
+    if (args.id && !previous) throw new PulsoError("No existe un tema con id «" + args.id + "». Míralo con pulso_conocimiento.");
+    if (!previous && !args.titulo) throw new PulsoError("Falta el título del tema.");
+    const twin = !previous && saved.find(({ title }) => title.toLocaleLowerCase("es") === args.titulo!.toLocaleLowerCase("es"));
+    if (twin) throw new PulsoError("Ya existe ese tema. Para cambiarlo usa su id: «" + twin.id + "».");
+    const statusOfTopic: Record<NonNullable<typeof args.estado>, TopicStatus> = { por_estudiar: "queue", estudiando: "learning", aplicado: "applied", dominado: "known" };
+    // A deleted topic that comes back must be newer than its tombstone.
+    const last = settings?.plans?.topics?.find(({ id }) => id === previous?.id)?.updatedAt ?? 0;
+    const topic: StudyTopic = {
+      id: previous?.id ?? newRecordId(), at: previous?.at ?? now, title: args.titulo ?? previous!.title, area: args.area ?? previous?.area ?? "other", client: args.cliente === undefined ? previous?.client ?? null : args.cliente || null,
+      status: args.estado ? statusOfTopic[args.estado] : previous?.status ?? "queue", what: args.queEs ?? previous?.what ?? "", why: args.porQue ?? previous?.why ?? "", concepts: args.conceptos ?? previous?.concepts ?? [],
+      practice: args.practica ? { title: args.practica.titulo, minutes: args.practica.minutos, steps: args.practica.pasos } : previous?.practice ?? null, minutes: args.minutosDeEstudio ?? previous?.minutes ?? 30,
+      check: args.comoComprobarlo ?? previous?.check ?? "", sources: args.fuentes?.map(({ titulo, url }) => ({ title: titulo, url })) ?? previous?.sources ?? [], findings: args.hallazgos ?? previous?.findings ?? "",
+      learned: args.aprendido ?? previous?.learned ?? "", source: previous?.source ?? "claude", updatedAt: Math.max(now, last + 1),
+    };
+    checked("topics", topic, "Pulso rechazó el tema: revisa el título.");
+    const result = await savePlans(env, settings, putPlan(settings?.plans, "topics", topic));
+    const stored = livePlans(result.settings?.plans, "topics").find(({ id }) => id === topic.id);
+    if (!stored) throw new PulsoError("Pulso no pudo guardar el tema: puede que hayas llegado al límite de " + plansLimits.topics + ".");
+    return { guardado: true, ...topicPayload(stored, result.tasks, now) };
+  }));
+
   // ---------- Fitness ----------
 
   const range = (key: MeasureKey) => z.number().min(measureRanges[key][0]).max(measureRanges[key][1]).optional();
   server.registerTool("pulso_fitness", {
     title: "Fitness y medidas corporales",
-    description: "Las medidas del usuario, su tendencia, composición corporal, ejercicio semanal y su relación con su energía y trabajo. " +
+    description: "Las medidas del usuario, su tendencia, composición corporal, ejercicio semanal y su relación con su energía y trabajo, y sus entrenamientos y calorías de los últimos 14 días. " +
       "Sin datos solo lo lee; con alguno registra una medición o su perfil. Registra únicamente lo que el usuario haya dicho. No es un diagnóstico.",
     inputSchema: {
       pesoKg: range("weight"), grasaPorcentaje: range("fat"), cinturaCm: range("waist"), caderaCm: range("hip"), cuelloCm: range("neck"), pechoCm: range("chest"), brazoCm: range("arm"), musloCm: range("thigh"), pulsoEnReposo: range("pulse"),
@@ -673,7 +757,91 @@ export function createServer(env: Env) {
     if (measured || profiled) current = await savePlans(env, current.settings, plans);
     const profile = livePlans(current.settings?.plans, "profile")[0] ?? null;
     const findings = systemFindings(current.tasks, now, live(current.settings?.wellbeing, "checkins"));
-    return { ...(measured || profiled ? { guardado: true } : {}), ...fitnessPayload(fitness(livePlans(current.settings?.plans, "measures"), profile, current.tasks, findings, now), profile) };
+    return { ...(measured || profiled ? { guardado: true } : {}), ...fitnessPayload(fitness(livePlans(current.settings?.plans, "measures"), profile, current.tasks, findings, now), profile),
+      entrenamientosYCalorias: recentDays(current.settings?.plans, now, 14).filter(({ empty }) => !empty).map(energyDayPayload) };
+  }));
+
+  const amountOf = (key: keyof typeof energyRanges) => z.number().min(energyRanges[key][0]).max(energyRanges[key][1]);
+  const kcal = amountOf("kcal");
+  server.registerTool("pulso_registrar_entrenamiento_y_calorias", {
+    title: "Registrar ejercicios y calorías del día",
+    description: "Anota en Fitness lo de un día: los ejercicios de un entrenamiento con las calorías que quemó cada uno (o el total), las calorías quemadas caminando y lo que se consumió. " +
+      "Envía solo las partes que el usuario haya dicho. Si no sabe las calorías, omítelas o propón una estimación y espera su confirmación antes de guardarla. " +
+      "El entrenamiento y lo consumido se suman a lo que ya había; para corregirlos usa su id. La caminata es una por día y se reemplaza. " +
+      "No cuenta como tiempo de ejercicio: para eso registra además la actividad con pulso_registrar_actividad. Borrar se hace desde la app.",
+    inputSchema: {
+      fecha: localDate.optional().describe("El día (y la hora, si se sabe); ahora si se omite"),
+      entrenamiento: z.object({
+        id: z.string().optional().describe("Para corregir uno existente"),
+        nombre: z.string().trim().max(plansLimits.name).optional().describe("P. ej. «Pierna» o «Pecho y tríceps»"),
+        ejercicios: z.array(z.object({
+          nombre: z.string().trim().min(1).max(plansLimits.exercise), series: amountOf("sets").int().optional(), repeticiones: amountOf("reps").int().optional().describe("Por serie"),
+          pesoKg: amountOf("load").optional(), minutos: amountOf("minutes").optional(), kcal: kcal.optional().describe("Calorías quemadas en este ejercicio"),
+        })).min(1).max(plansLimits.exercises).optional().describe("Obligatorio al crear; al corregir reemplaza la lista completa"),
+        kcalTotal: kcal.nullable().optional().describe("Total del entrenamiento si se conoce, p. ej. el del reloj; tiene prioridad sobre la suma de los ejercicios. null para quitarlo"),
+        nota: z.string().trim().max(plansLimits.note).optional(),
+      }).optional(),
+      caminata: z.object({ kcal: kcal.describe("Total quemado caminando ese día"), minutos: amountOf("minutes").optional(), pasos: amountOf("steps").int().optional() }).optional(),
+      consumo: z.array(z.object({
+        id: z.string().optional().describe("Para corregir uno existente"), nombre: z.string().trim().max(plansLimits.meal).optional().describe("P. ej. «Almuerzo» o «Total del día»"),
+        kcal, proteinaG: amountOf("protein").optional(),
+      })).min(1).max(20).optional().describe("Lo que se comió o bebió. No mezcles el total del día con sus comidas: se sumarían dos veces"),
+    },
+    annotations: write,
+  }, tool(async ({ fecha, entrenamiento, caminata, consumo }: {
+    fecha?: string;
+    entrenamiento?: { id?: string; nombre?: string; ejercicios?: { nombre: string; series?: number; repeticiones?: number; pesoKg?: number; minutos?: number; kcal?: number }[]; kcalTotal?: number | null; nota?: string };
+    caminata?: { kcal: number; minutos?: number; pasos?: number };
+    consumo?: { id?: string; nombre?: string; kcal: number; proteinaG?: number }[];
+  }) => {
+    if (!entrenamiento && !caminata && !consumo) throw new PulsoError("Indica un entrenamiento, una caminata o lo que se consumió.");
+    const now = Date.now();
+    const given = fecha ? parseLocal(fecha, "12:00") : now;
+    if (dayKey(given) > dayKey(now)) throw new PulsoError("La fecha no puede estar en el futuro.");
+    const at = Math.min(given, now);
+    const { settings } = await request(env, "GET");
+    let plans = settings?.plans;
+    const touched = new Set<string>();
+    const written: { kind: "workouts" | "walks" | "meals"; id: string }[] = [];
+    const existing = <K extends "workouts" | "meals">(kind: K, id: string | undefined) => {
+      const record = id ? livePlans(plans, kind).find((item) => item.id === id) : undefined;
+      if (id && !record) throw new PulsoError("No existe un registro con id «" + id + "». Míralo con pulso_fitness.");
+      return record;
+    };
+    const stamp = (previous?: { updatedAt: number }) => Math.max(now, (previous?.updatedAt ?? 0) + 1);
+    const put = <K extends "workouts" | "walks" | "meals">(kind: K, record: { workouts: Workout; walks: Walk; meals: Meal }[K]) => {
+      checked(kind, record, "Pulso rechazó el registro: revisa los nombres y las cantidades.");
+      plans = putPlan(plans, kind, record as never);
+      written.push({ kind, id: record.id });
+      touched.add(dayKey(record.at));
+    };
+    if (entrenamiento) {
+      const previous = existing("workouts", entrenamiento.id);
+      const exercises: Exercise[] | undefined = entrenamiento.ejercicios?.map((item) => ({
+        name: item.nombre, sets: item.series ?? null, reps: item.repeticiones ?? null, load: item.pesoKg ?? null, minutes: item.minutos ?? null, kcal: item.kcal ?? null,
+      })) ?? previous?.exercises;
+      if (!exercises) throw new PulsoError("Faltan los ejercicios del entrenamiento.");
+      put("workouts", {
+        id: previous?.id ?? newRecordId(), at: previous && !fecha ? previous.at : at, name: entrenamiento.nombre ?? previous?.name ?? "", exercises,
+        kcal: entrenamiento.kcalTotal === undefined ? previous?.kcal ?? null : entrenamiento.kcalTotal, note: entrenamiento.nota ?? previous?.note ?? "", updatedAt: stamp(previous),
+      });
+    }
+    if (caminata) {
+      const id = dayKey(at);
+      // Also looks at a deleted one: the new walk must be newer than its tombstone.
+      const previous = plans?.walks?.find((item) => item.id === id);
+      put("walks", { id, at, kcal: caminata.kcal, minutes: caminata.minutos ?? null, steps: caminata.pasos ?? null, updatedAt: stamp(previous) });
+    }
+    for (const item of consumo ?? []) {
+      const previous = existing("meals", item.id);
+      put("meals", {
+        id: previous?.id ?? newRecordId(), at: previous && !fecha ? previous.at : at, name: item.nombre ?? previous?.name ?? "", kcal: item.kcal,
+        protein: item.proteinaG ?? previous?.protein ?? null, updatedAt: stamp(previous),
+      });
+    }
+    const saved = (await savePlans(env, settings, plans)).settings?.plans;
+    if (written.some(({ kind, id }) => !livePlans(saved, kind).some((item) => item.id === id))) throw new PulsoError("Pulso no pudo guardar todo: puede que el historial de Fitness esté lleno o que la app publicada sea una versión anterior.");
+    return { guardado: true, dias: [...touched].sort().map((date): EnergyDay => energyDay(saved, date)).map(energyDayPayload) };
   }));
 
   server.registerTool("pulso_productividad", {

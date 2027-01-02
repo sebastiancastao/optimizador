@@ -4,18 +4,18 @@ import type { KeyboardEvent } from "react";
 import { type Dynamics, type Evidence, evidenceLabels, GOOD_SCORE, type Link, type Loop, type Variable, type VariableId, variableLabels } from "./dynamics";
 
 const WIDTH = 1120;
-const HEIGHT = 640;
+const HEIGHT = 745;
 const BOX = { width: 148, height: 58 };
 /** Center of each variable: body on the left, results on the right, quality at the bottom. */
 const places: Record<VariableId, [number, number]> = {
   sleep: [94, 70], energy: [330, 70], focus: [570, 70], output: [820, 70], onTime: [640, 200],
   care: [94, 330], mood: [330, 215], stress: [450, 400], workload: [690, 330], backlog: [850, 455],
-  delegate: [1026, 260], quality: [640, 580], improve: [340, 580],
+  delegate: [1026, 260], quality: [640, 580], improve: [340, 580], learn: [640, 695],
 };
 /** How far an arrow bows to one side, so it does not run over another variable. */
 const bows: Partial<Record<string, number>> = {
   "output>backlog": -16, "workload>care": 6, "stress>sleep": -34, "backlog>improve": 42, "delegate>quality": -150, "backlog>stress": -14,
-  "quality>backlog": 26, "onTime>mood": 8, "workload>output": 34, "backlog>workload": -14, "backlog>delegate": 18, "delegate>output": 14, "stress>focus": 14, "output>onTime": 8,
+  "quality>backlog": 26, "onTime>mood": 8, "workload>output": 34, "backlog>workload": -14, "backlog>delegate": 18, "delegate>output": 14, "stress>focus": 14, "output>onTime": 8, "backlog>learn": -34,
 };
 
 type Point = [number, number];

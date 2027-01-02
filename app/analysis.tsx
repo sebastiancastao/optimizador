@@ -12,6 +12,8 @@ import { ReworkAnalysis } from "./rework-ui";
 import { reworksPayload, reworkStats } from "./reworks";
 import { TaskSubtitle } from "./client-ui";
 import { ClientBalanceCard, HourChart, ProductivityMetrics, WeekdayChart } from "./insights";
+import type { StudySuggestion } from "./knowledge";
+import { type KnowledgeActions, StudyCard } from "./knowledge-view";
 import type { Findings } from "./patterns";
 import { type Period, productivity } from "./productivity";
 import { Rewards } from "./reward-ui";
@@ -83,7 +85,7 @@ const average = (values: number[]) => values.length ? Math.round(values.reduce((
 const niceSteps = [5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 10080, 20160, 43200];
 const niceScale = (value: number) => niceSteps.find((step) => step >= value) ?? Math.ceil(value / 43200) * 43200;
 
-export default function Analysis({ tasks, now, edit, start, clientTargets, saveClientTargets, findings, context, saveContext, reportBottleneck, add }: {
+export default function Analysis({ tasks, now, edit, start, clientTargets, saveClientTargets, findings, context, saveContext, reportBottleneck, add, study, saveTopic }: {
   tasks: Task[]; now: number; edit: (id: string) => void; start: (id: string) => void;
   clientTargets: ClientTargets; saveClientTargets: (targets: ClientTargets) => void;
   /** The user's context for the analyses. */
@@ -91,6 +93,7 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
   /** Habits, routines and day patterns, computed by the workspace. */
   findings: Findings;
   reportBottleneck: (id: string) => void; add: (fields: TaskFields) => void;
+  study: StudySuggestion[]; saveTopic: KnowledgeActions["save"];
 }) {
   const [range, setRange] = useState<Range>("week");
   const rows = analysisRows(tasks, now, range);
@@ -124,6 +127,7 @@ export default function Analysis({ tasks, now, edit, start, clientTargets, saveC
 
       <h2 className="analysis-section-title">Pensamiento sistémico</h2>
       <SystemInsights findings={findings} open={edit} />
+      <StudyCard title="Qué estudiar según tus datos" note="Conceptos que pide tu trabajo de los últimos 60 días." items={study.slice(0, 3)} save={saveTopic} />
 
       <h2 className="analysis-section-title">Por periodo</h2>
       <div className="range-filter" role="group" aria-label="Periodo del análisis">

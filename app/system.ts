@@ -38,7 +38,7 @@ export function systemPayload(sample: Task[], total: number, periodLabel: string
       return {
         id: task.id,
         titulo: task.title,
-        descripcion: task.description.slice(0, 360),
+        descripcion: task.description.slice(0, task.finishedAt === null ? 360 : 160),
         cliente: clientOf(task),
         ...linkText(task, sample),
         categoria: categories[task.category],
