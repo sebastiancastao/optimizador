@@ -99,8 +99,8 @@ const planParsers = {
       ? { at: item.at, kcal, minutes: energyNumber(item.minutes, "minutes"), steps: energyNumber(item.steps, "steps") } : null;
   },
   meals(item) {
-    const kcal = energyNumber(item.kcal, "kcal");
-    return kcal !== null && recordTime(item.at) ? { at: item.at, name: recordText(item.name, plansLimits.meal), kcal, protein: energyNumber(item.protein, "protein") } : null;
+    const [name, kcal] = [recordText(item.name, plansLimits.meal), energyNumber(item.kcal, "kcal")];
+    return (name || kcal !== null) && recordTime(item.at) ? { at: item.at, name, kcal, protein: energyNumber(item.protein, "protein") } : null;
   },
   topics(item) {
     const title = recordText(item.title, plansLimits.topic);

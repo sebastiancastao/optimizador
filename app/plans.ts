@@ -32,8 +32,8 @@ export type Exercise = { name: string; sets: number | null; reps: number | null;
 export type Workout = { id: string; at: number; name: string; exercises: Exercise[]; kcal: number | null; note: string; updatedAt: number };
 /** What you burned walking in a day. The id is the date (AAAA-MM-DD), so there is one per day. */
 export type Walk = { id: string; at: number; kcal: number; minutes: number | null; steps: number | null; updatedAt: number };
-/** Something you ate, or the total of the day. protein: grams. */
-export type Meal = { id: string; at: number; name: string; kcal: number; protein: number | null; updatedAt: number };
+/** Something you ate, or the total of the day. kcal: null when it is not known. protein: grams. */
+export type Meal = { id: string; at: number; name: string; kcal: number | null; protein: number | null; updatedAt: number };
 export type KnowledgeArea = "dev" | "mobile" | "seo" | "system" | "other";
 /** known: you already master it, so Pulso stops suggesting it. */
 export type TopicStatus = "queue" | "learning" | "applied" | "known";

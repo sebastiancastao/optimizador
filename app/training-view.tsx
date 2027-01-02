@@ -91,12 +91,12 @@ function MealForm({ date, save }: { date: string; save: (meal: Meal) => void }) 
   return (
     <form className="task-form" onSubmit={(event) => {
       event.preventDefault();
-      if (kcal === "") return;
-      save({ id: newRecordId(), at: momentOf(date), name: name.trim(), kcal: Number(kcal), protein: numeric(protein), updatedAt: Date.now() });
+      if (kcal === "" && !name.trim()) return;
+      save({ id: newRecordId(), at: momentOf(date), name: name.trim(), kcal: numeric(kcal), protein: numeric(protein), updatedAt: Date.now() });
       setName(""); setKcal(""); setProtein("");
     }}>
       <div className="measure-grid"><label>Qué consumiste<input maxLength={plansLimits.meal} value={name} placeholder="Almuerzo, o total del día" onChange={(event) => setName(event.target.value)} /></label>
-        <Amount label="Kcal" range="kcal" value={kcal} change={setKcal} required /><Amount label="Proteína (g)" range="protein" value={protein} change={setProtein} />
+        <Amount label="Kcal" range="kcal" value={kcal} change={setKcal} required={!name.trim()} /><Amount label="Proteína (g)" range="protein" value={protein} change={setProtein} />
         <button className="button secondary" type="submit">Añadir consumo</button></div>
     </form>
   );
@@ -112,7 +112,7 @@ export default function TrainingView({ plans, now, saveWorkout, saveWalk, saveMe
   const pick = (value: string) => { setPicked(value && value < today ? value : null); setEditing(null); };
   const facts = [
     { label: "Quemadas en ejercicio", value: day.exercise }, { label: "Quemadas caminando", value: day.walking },
-    { label: "Total quemado", value: day.burned }, { label: "Consumidas", value: day.eaten, detail: day.protein === null ? "" : whole(day.protein) + " g de proteína" },
+    { label: "Total quemado", value: day.burned }, { label: "Consumidas", value: day.eaten, detail: [day.protein === null ? "" : whole(day.protein) + " g de proteína", day.unknownMeals ? day.unknownMeals + " sin calorías" : ""].filter(Boolean).join(" · ") },
   ];
   const form = (workout: Workout | null) => <WorkoutForm key={date + (workout?.id ?? "")} date={date} workout={workout} save={saveWorkout} close={() => setEditing(null)} />;
   return (

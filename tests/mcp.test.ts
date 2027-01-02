@@ -359,6 +359,22 @@ test("logs the exercises, the walk and the food of a day, and corrects them", as
   assert.equal((await call(name, { fecha: dayKey(Date.now() + 2 * 86_400_000), caminata: { kcal: 1 } })).error, true);
 });
 
+test("food and exercises are saved without calories and with the loose formats models send", async (t) => {
+  fakeSupabase(t);
+  const { call } = await connect();
+  const name = "pulso_registrar_entrenamiento_y_calorias";
+  const day = dayKey(Date.now() - 86_400_000);
+  const first = await call(name, { fecha: day + "T13:20:00", consumo: [{ nombre: "Almuerzo", proteinaG: null }], entrenamiento: { ejercicios: [{ nombre: "Plancha", minutos: 0.5, kcal: null }, "Sentadilla"] }, caminata: null });
+  assert.equal(first.error, false, first.text);
+  const [saved] = first.data.dias;
+  assert.deepEqual([saved.consumo[0].kcal, saved.kcalConsumidas, saved.comidasSinCalorias], [null, null, 1]);
+  assert.deepEqual(saved.entrenamientos[0].ejercicios.map(({ nombre, minutos }: { nombre: string; minutos: number | null }) => [nombre, minutos]), [["Plancha", 1], ["Sentadilla", null]]);
+  // The calories arrive later, as text and without a list.
+  const later = await call(name, { consumo: JSON.stringify({ id: saved.consumo[0].id, kcal: "650" }) });
+  assert.deepEqual([later.data.dias[0].fecha, later.data.dias[0].kcalConsumidas, later.data.dias[0].consumo[0].nombre], [day, 650, "Almuerzo"], later.text);
+  assert.equal((await call(name, { consumo: [{}] })).error, true);
+});
+
 test("suggests what to study from the work, and saves topics, research and progress", async (t) => {
   fakeSupabase(t);
   const { call } = await connect();

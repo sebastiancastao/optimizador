@@ -112,7 +112,7 @@ const localTime = (at?: number | null) => at == null ? null : dayKey(at) + " " +
 const round = (value: number | null | undefined) => value == null ? null : Math.round(value);
 
 function parseLocal(value: string, defaultTime: string) {
-  const match = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{1,2}:\d{2}))?$/.exec(value.trim());
+  const match = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{1,2}:\d{2})(?::\d{2})?)?$/.exec(value.trim());
   if (!match) throw new PulsoError("Fecha no válida: «" + value + "». Usa AAAA-MM-DD o AAAA-MM-DD HH:MM (hora de Bogotá).");
   const time = (match[2] ?? defaultTime).padStart(5, "0");
   const at = fromLocalTime(match[1], time);
@@ -193,6 +193,25 @@ function tool<A>(run: (args: A) => Promise<unknown>) {
 const categoryIds = Object.keys(categories) as [Category, ...Category[]];
 const category = z.enum(categoryIds).describe(
   "focus = trabajo profundo, admin = administración, meetings = reuniones, planning = planificación, personal = personal y hábitos (ejercicio, descanso, lectura…)");
+/**
+ * What a model sends is not always as the schema asks: null for what was not said, lists and numbers as text, one thing instead of a list.
+ * None of that is ambiguous, so it is understood instead of rejected. kcalTotal keeps its null, which clears it.
+ */
+function tidy(value: unknown, key = ""): unknown {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (/^[[{]/.test(text)) { try { return tidy(JSON.parse(text), key); } catch { return value; } }
+    return ["nombre", "nota", "id"].includes(key) || !/^\d+([.,]\d+)?$/.test(text) ? value : tidy(Number(text.replace(",", ".")), key);
+  }
+  if (typeof value === "number") return ["series", "repeticiones", "pasos"].includes(key) ? Math.round(value) : key === "minutos" && value > 0 && value < 1 ? 1 : value;
+  if (Array.isArray(value)) return value.map((item) => key === "ejercicios" && typeof item === "string" && !/^\s*\{/.test(item) ? { nombre: item } : tidy(item));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).filter(([name, item]) => item !== null || name === "kcalTotal").map(([name, item]) => [name, tidy(item, name)]));
+  }
+  return value ?? (key === "kcalTotal" ? null : undefined);
+}
+const listOf = (value: unknown) => { const tidied = tidy(value); return tidied && typeof tidied === "object" && !Array.isArray(tidied) ? [tidied] : tidied; };
+
 const localDate = z.string().describe("Fecha y hora de Bogotá: AAAA-MM-DD HH:MM (o solo AAAA-MM-DD)");
 const periodIds = ["hoy", "7d", "30d", "90d", "todo"] as const;
 
@@ -223,7 +242,7 @@ export function createServer(env: Env) {
         "piensa en variables, relaciones y ciclos, y guárdalo con pulso_crear_analisis_sistemico para que lo vea en «Mi sistema».",
       "Las estrategias a mediano y largo plazo (pulso_estrategias, pulso_guardar_estrategia) se simulan con los números del usuario: pregúntalos, no los inventes.",
       "Para saber qué le conviene aprender al usuario usa pulso_conocimiento. Si pide investigar un tema, busca fuentes fiables, ábrelas y guarda el resultado con pulso_guardar_conocimiento; no cites fuentes que no hayas leído.",
-      "Los ejercicios de un entrenamiento, las calorías quemadas (en ejercicio y caminando) y las consumidas se anotan con pulso_registrar_entrenamiento_y_calorias; pulso_fitness los muestra.",
+      "Las comidas, los ejercicios de un entrenamiento y las calorías (quemadas en ejercicio o caminando, y consumidas) se anotan con pulso_registrar_entrenamiento_y_calorias; pulso_fitness los muestra.",
       "Usa los ids que devuelven las herramientas; no los inventes. Antes de cambiar o terminar una tarea, confirma con el usuario si hay ambigüedad.",
       "Eliminar una tarea no se puede deshacer: confirma siempre con el usuario cuál es antes de usar pulso_eliminar_tarea.",
     ].join("\n"),
@@ -764,14 +783,15 @@ export function createServer(env: Env) {
   const amountOf = (key: keyof typeof energyRanges) => z.number().min(energyRanges[key][0]).max(energyRanges[key][1]);
   const kcal = amountOf("kcal");
   server.registerTool("pulso_registrar_entrenamiento_y_calorias", {
-    title: "Registrar ejercicios y calorías del día",
-    description: "Anota en Fitness lo de un día: los ejercicios de un entrenamiento con las calorías que quemó cada uno (o el total), las calorías quemadas caminando y lo que se consumió. " +
-      "Envía solo las partes que el usuario haya dicho. Si no sabe las calorías, omítelas o propón una estimación y espera su confirmación antes de guardarla. " +
+    title: "Registrar comidas, ejercicios y calorías",
+    description: "Añade comidas y ejercicios en Fitness: lo que se comió o bebió en un día («consumo»), los ejercicios de un entrenamiento (gimnasio, correr, pesas…) y las calorías quemadas caminando. " +
+      "Envía solo las partes que el usuario haya dicho. Las calorías son opcionales en comidas y ejercicios: guarda ya lo que dijo, sin pedírselas. " +
+      "Si quiere, propón después una estimación y, cuando la confirme, añádela con el id del registro. " +
       "El entrenamiento y lo consumido se suman a lo que ya había; para corregirlos usa su id. La caminata es una por día y se reemplaza. " +
       "No cuenta como tiempo de ejercicio: para eso registra además la actividad con pulso_registrar_actividad. Borrar se hace desde la app.",
     inputSchema: {
       fecha: localDate.optional().describe("El día (y la hora, si se sabe); ahora si se omite"),
-      entrenamiento: z.object({
+      entrenamiento: z.preprocess((value) => tidy(value), z.object({
         id: z.string().optional().describe("Para corregir uno existente"),
         nombre: z.string().trim().max(plansLimits.name).optional().describe("P. ej. «Pierna» o «Pecho y tríceps»"),
         ejercicios: z.array(z.object({
@@ -780,19 +800,19 @@ export function createServer(env: Env) {
         })).min(1).max(plansLimits.exercises).optional().describe("Obligatorio al crear; al corregir reemplaza la lista completa"),
         kcalTotal: kcal.nullable().optional().describe("Total del entrenamiento si se conoce, p. ej. el del reloj; tiene prioridad sobre la suma de los ejercicios. null para quitarlo"),
         nota: z.string().trim().max(plansLimits.note).optional(),
-      }).optional(),
-      caminata: z.object({ kcal: kcal.describe("Total quemado caminando ese día"), minutos: amountOf("minutes").optional(), pasos: amountOf("steps").int().optional() }).optional(),
-      consumo: z.array(z.object({
+      }).optional()).optional(),
+      caminata: z.preprocess((value) => tidy(value), z.object({ kcal: kcal.describe("Total quemado caminando ese día"), minutos: amountOf("minutes").optional(), pasos: amountOf("steps").int().optional() }).optional()).optional(),
+      consumo: z.preprocess(listOf, z.array(z.object({
         id: z.string().optional().describe("Para corregir uno existente"), nombre: z.string().trim().max(plansLimits.meal).optional().describe("P. ej. «Almuerzo» o «Total del día»"),
-        kcal, proteinaG: amountOf("protein").optional(),
-      })).min(1).max(20).optional().describe("Lo que se comió o bebió. No mezcles el total del día con sus comidas: se sumarían dos veces"),
+        kcal: kcal.optional().describe("Omítelas si no se saben"), proteinaG: amountOf("protein").optional(),
+      })).min(1).max(20).optional()).optional().describe("Las comidas y bebidas. No mezcles el total del día con sus comidas: se sumarían dos veces"),
     },
     annotations: write,
   }, tool(async ({ fecha, entrenamiento, caminata, consumo }: {
     fecha?: string;
     entrenamiento?: { id?: string; nombre?: string; ejercicios?: { nombre: string; series?: number; repeticiones?: number; pesoKg?: number; minutos?: number; kcal?: number }[]; kcalTotal?: number | null; nota?: string };
     caminata?: { kcal: number; minutos?: number; pasos?: number };
-    consumo?: { id?: string; nombre?: string; kcal: number; proteinaG?: number }[];
+    consumo?: { id?: string; nombre?: string; kcal?: number; proteinaG?: number }[];
   }) => {
     if (!entrenamiento && !caminata && !consumo) throw new PulsoError("Indica un entrenamiento, una caminata o lo que se consumió.");
     const now = Date.now();
@@ -834,8 +854,9 @@ export function createServer(env: Env) {
     }
     for (const item of consumo ?? []) {
       const previous = existing("meals", item.id);
+      if (!previous && !item.nombre && item.kcal === undefined) throw new PulsoError("Di qué se consumió o sus calorías.");
       put("meals", {
-        id: previous?.id ?? newRecordId(), at: previous && !fecha ? previous.at : at, name: item.nombre ?? previous?.name ?? "", kcal: item.kcal,
+        id: previous?.id ?? newRecordId(), at: previous && !fecha ? previous.at : at, name: item.nombre ?? previous?.name ?? "", kcal: item.kcal ?? previous?.kcal ?? null,
         protein: item.proteinaG ?? previous?.protein ?? null, updatedAt: stamp(previous),
       });
     }

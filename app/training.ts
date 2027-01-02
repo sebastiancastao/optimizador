@@ -9,6 +9,8 @@ export type EnergyDay = {
   date: string; workouts: Workout[]; walk: Walk | null; meals: Meal[];
   /** Kilocalories. null: nothing written down, which is not the same as zero. */
   exercise: number | null; walking: number | null; burned: number | null; eaten: number | null; protein: number | null;
+  /** Meals without calories: the total eaten is at least this much. */
+  unknownMeals: number;
   empty: boolean;
 };
 
@@ -30,6 +32,7 @@ export function energyDay(plans: Plans | null | undefined, date: string): Energy
   return {
     date, workouts, walk, meals, exercise, walking, burned: sum([exercise, walking]),
     eaten: sum(meals.map(({ kcal }) => kcal)), protein: sum(meals.map(({ protein }) => protein)),
+    unknownMeals: meals.filter(({ kcal }) => kcal === null).length,
     empty: !workouts.length && !walk && !meals.length,
   };
 }
@@ -51,6 +54,7 @@ export function exerciseText({ name, sets, reps, load, minutes, kcal }: Exercise
 export function energyDayPayload(day: EnergyDay) {
   return {
     fecha: day.date, kcalEjercicio: day.exercise, kcalCaminando: day.walking, kcalQuemadas: day.burned, kcalConsumidas: day.eaten, proteinaG: day.protein,
+    ...(day.unknownMeals ? { comidasSinCalorias: day.unknownMeals } : {}),
     nota: "null es sin registrar. Lo quemado no incluye el gasto en reposo.",
     entrenamientos: day.workouts.map((workout) => ({
       id: workout.id, nombre: workout.name || null, kcal: workoutKcal(workout), nota: workout.note || undefined,
