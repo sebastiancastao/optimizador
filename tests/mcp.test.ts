@@ -375,6 +375,23 @@ test("food and exercises are saved without calories and with the loose formats m
   assert.equal((await call(name, { consumo: [{}] })).error, true);
 });
 
+test("pulso_fitness also saves food and exercise, without any body measurement", async (t) => {
+  fakeSupabase(t);
+  const { call } = await connect();
+  const day = dayKey(Date.now() - 86_400_000);
+  const food = await call("pulso_fitness", { fecha: day, consumo: [{ nombre: "Almuerzo" }] });
+  assert.equal(food.error, false, food.text);
+  assert.deepEqual([food.data.guardado, food.data.dias[0].fecha, food.data.dias[0].consumo[0].nombre], [true, day, "Almuerzo"]);
+  const gym = await call("pulso_fitness", { fecha: day, nota: "Sin dolor", entrenamiento: { ejercicios: [{ nombre: "Sentadilla", series: 4 }] } });
+  assert.equal(gym.data.dias[0].entrenamientos[0].nota, "Sin dolor", gym.text);
+  const both = await call("pulso_fitness", { pesoKg: 80, consumo: [{ nombre: "Cena", kcal: 500 }] });
+  assert.equal(both.error, false, both.text);
+  assert.equal(both.data.entrenamientosYCalorias.length, 2);
+  const nothing = await call("pulso_fitness", { nota: "Almorcé pollo" });
+  assert.equal(nothing.error, true);
+  assert.match(nothing.text, /"consumo":\[/);
+});
+
 test("suggests what to study from the work, and saves topics, research and progress", async (t) => {
   fakeSupabase(t);
   const { call } = await connect();
