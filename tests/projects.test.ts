@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { renameClientInTasks } from "../app/clients";
 import { inheritSubtasks, matchProject, nextOf, previousOf, previousOptions, projectGroups, projectNames, projectOf, saveProject } from "../app/projects";
 import { newSubtask, newTask, SUBTASK_LIMIT, type Task } from "../app/tasks";
-import { workspaceApi } from "../worker/workspace-api.mjs";
+import { inheritSteps, workspaceApi } from "../worker/workspace-api.mjs";
 
 const now = Date.UTC(2026, 11, 14, 20);
 const uid = (n: number) => "0000000" + n + "-0000-4000-8000-000000000000";
@@ -55,6 +55,25 @@ test("a continuation has the subtasks of the previous task with the same progres
   assert.equal(inheritSubtasks({}, own), own);
   const full = Array.from({ length: SUBTASK_LIMIT }, (_, index) => step("Paso " + index));
   assert.equal(inheritSubtasks(previous, full).length, SUBTASK_LIMIT);
+});
+
+test("the server fills open continuations without subtasks, whenever they were linked", () => {
+  const steps = [{ id: "a", title: "GSC", done: true }, { id: "b", title: "Web", done: false }];
+  const own = [{ id: "c", title: "Propio", done: false }];
+  const records = (...tasks: Task[]) => Object.fromEntries(tasks.map((task) => [task.id, { changedAt: 1, task }]));
+  const read = (all: Record<string, { task: Task }>, n: number) => inheritSteps(all)[uid(n)].task.subtasks;
+  const all = records(
+    make(1, "SeoLab", { subtasks: steps, finishedAt: now }), make(2, "seolab", { follows: uid(1) }), make(3, "SeoLab", { follows: uid(2) }),
+    make(4, "SeoLab", { follows: uid(1), subtasks: own }), make(5, "Acme", { follows: uid(1) }), make(6, "SeoLab", { follows: uid(1), finishedAt: now }),
+    make(7, "SeoLab", { follows: uid(8) }), make(8, "SeoLab", { follows: uid(7) }),
+  );
+  assert.deepEqual(read(all, 2), steps);
+  assert.deepEqual(read(all, 3), steps, "through a chain");
+  assert.deepEqual(read(all, 4), own, "its own subtasks stay");
+  for (const n of [5, 6, 7, 8]) assert.deepEqual(read(all, n) ?? [], [], "another client, finished, or a circle: " + n);
+  const filled = inheritSteps(all);
+  assert.equal(inheritSteps(filled), filled, "nothing left to fill");
+  assert.deepEqual(all[uid(2)].task.subtasks ?? [], [], "the stored records are not changed in place");
 });
 
 test("a circle made by two devices is still shown once", () => {

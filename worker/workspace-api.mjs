@@ -250,6 +250,30 @@ function activeTasksOnly(records) {
   return Object.values(records).flatMap(({ task }) => !task || task.example || task.id.startsWith("ejemplo-") ? [] : [task]);
 }
 
+/**
+ * An open task that continues another and has no subtasks gets those of the nearest earlier task that has them, with the same progress.
+ * It is done here so every app, old or new, and links made before this rule get them. Steps keep their ids, so reading twice gives the same.
+ */
+export function inheritSteps(records) {
+  const clientOf = (task) => task.client?.trim().toLocaleLowerCase("es") || null;
+  const taskOf = (id) => id && Object.hasOwn(records, id) ? records[id].task : null;
+  let next = records;
+  for (const [id, entry] of Object.entries(records)) {
+    const { task } = entry;
+    if (!task?.follows || task.finishedAt !== null || task.subtasks?.length || !clientOf(task)) continue;
+    const seen = new Set([id]);
+    let source = taskOf(task.follows);
+    while (source && !seen.has(source.id) && clientOf(source) === clientOf(task) && !source.subtasks?.length) {
+      seen.add(source.id);
+      source = taskOf(source.follows);
+    }
+    if (!source?.subtasks?.length || clientOf(source) !== clientOf(task)) continue;
+    if (next === records) next = { ...records };
+    next[id] = { ...entry, task: { ...task, subtasks: source.subtasks.map((step) => ({ ...step })) } };
+  }
+  return next;
+}
+
 function merge(records, changes) {
   const next = { ...records };
   for (const { id, changedAt, task } of changes) {
@@ -373,7 +397,7 @@ export async function workspaceApi(request, env) {
     const db = createDatabase(env);
     // "settings" is only in the response when the database can store it, so clients know whether to retry.
     const reply = (tasks, revision, settings) => json({
-      tasks: activeTasksOnly(tasks), revision,
+      tasks: activeTasksOnly(inheritSteps(tasks)), revision,
       ...(db.supportsSettings ? { settings: storedSettings(settings) } : {}),
     });
     if (request.method === "GET") {
@@ -390,7 +414,7 @@ export async function workspaceApi(request, env) {
       const current = storedSettings(previous?.settings);
       const settings = body.settings && db.supportsSettings ? mergeSettings(current, body.settings) : undefined;
       if (!body.changes.length && !settings) return reply(previous?.tasks ?? {}, previous?.revision ?? 0, current);
-      const records = merge(previous?.tasks ?? {}, body.changes);
+      const records = inheritSteps(merge(previous?.tasks ?? {}, body.changes));
       const saved = await db.save(owner, previous, records, settings);
       if (saved === null) return json({ error: "migration_required" }, 503);
       if (saved.length > 0) return reply(records, saved[0].revision, settings ?? current);
