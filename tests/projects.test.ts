@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { renameClientInTasks } from "../app/clients";
-import { matchProject, nextOf, previousOf, previousOptions, projectGroups, projectNames, projectOf, saveProject } from "../app/projects";
-import { newTask, type Task } from "../app/tasks";
+import { inheritSubtasks, matchProject, nextOf, previousOf, previousOptions, projectGroups, projectNames, projectOf, saveProject } from "../app/projects";
+import { newSubtask, newTask, SUBTASK_LIMIT, type Task } from "../app/tasks";
 import { workspaceApi } from "../worker/workspace-api.mjs";
 
 const now = Date.UTC(2026, 11, 14, 20);
@@ -38,6 +38,23 @@ test("each client has its own projects, and chains go in order", () => {
   assert.equal(projectGroups(renamed, "Vozy AI", now).length, 2);
   const saved = saveProject(tasks, [uid(3), uid(1), uid(2)], [uid(3), uid(5)], "Sitio");
   assert.deepEqual(saved.map(({ project }) => project ?? null), ["Sitio", null, null, "Web", "Sitio", null, null]);
+});
+
+test("a continuation has the subtasks of the previous task with the same progress", () => {
+  const step = (title: string, done = false) => ({ ...newSubtask(title), done });
+  const brief = (list: { title: string; done: boolean }[]) => list.map(({ title, done }) => title + (done ? " ✓" : ""));
+  const previous = { subtasks: [step("Guion", true), step("Grabar"), step("Editar", true)] };
+  const copy = inheritSubtasks(previous);
+  assert.deepEqual(brief(copy), ["Guion ✓", "Grabar", "Editar ✓"]);
+  assert.ok(copy.every(({ id }) => !previous.subtasks.some((item) => item.id === id)), "its own ids, so each task moves on by itself");
+  // What the task already had stays: same titles are not repeated and its progress is never undone.
+  const own = [step("grabar ", true), step("Publicar"), step("Guion")];
+  assert.deepEqual(brief(inheritSubtasks(previous, own)), ["Guion ✓", "grabar ✓", "Editar ✓", "Publicar"]);
+  const same = inheritSubtasks(previous, copy);
+  assert.equal(same, copy, "nothing to add");
+  assert.equal(inheritSubtasks({}, own), own);
+  const full = Array.from({ length: SUBTASK_LIMIT }, (_, index) => step("Paso " + index));
+  assert.equal(inheritSubtasks(previous, full).length, SUBTASK_LIMIT);
 });
 
 test("a circle made by two devices is still shown once", () => {

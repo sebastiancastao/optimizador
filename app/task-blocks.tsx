@@ -2,7 +2,7 @@
 
 import { ChevronDown, ChevronRight, ChevronUp, Layers, Pencil, Ungroup, X } from "lucide-react";
 import { type FormEvent, type HTMLAttributes, useState } from "react";
-import { layoutLimits, type TaskBlock } from "./task-layout";
+import { blockProgress, layoutLimits, type TaskBlock } from "./task-layout";
 import { durationLabel, type Task } from "./tasks";
 
 /** Moves one place up or down; missing at the ends of the list. */
@@ -17,6 +17,11 @@ export function MoveButtons({ name, up, down }: Steps & { name: string }) {
   );
 }
 
+/** value: from 0 to 1. Hidden from screen readers: the same progress is always written next to it. */
+export function ProgressBar({ value }: { value: number }) {
+  return <span className={"progress-bar" + (value >= 1 ? " complete" : "")} aria-hidden="true"><span style={{ width: value * 100 + "%" }} /></span>;
+}
+
 /** The heading row of a block. tasks: those of the block that belong to this list. */
 export function BlockRow({ block, tasks, className, drag, steps, toggle, rename, remove }: {
   block: TaskBlock; tasks: Task[]; className: string; /** Missing for a finished block, which is not moved. */ drag?: HTMLAttributes<HTMLTableRowElement>; steps?: Steps;
@@ -24,6 +29,9 @@ export function BlockRow({ block, tasks, className, drag, steps, toggle, rename,
 }) {
   const [editing, setEditing] = useState(false);
   const done = tasks.filter((task) => task.finishedAt !== null).length;
+  const progress = blockProgress(tasks);
+  // Only a complete block reads 100 %.
+  const percent = progress < 1 ? Math.min(99, Math.round(progress * 100)) : 100;
   const minutes = tasks.reduce((sum, task) => sum + (task.finishedAt === null ? task.effort ?? 0 : 0), 0);
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -48,7 +56,8 @@ export function BlockRow({ block, tasks, className, drag, steps, toggle, rename,
             <button className="block-toggle" aria-expanded={!block.collapsed} onClick={toggle}>
               {block.collapsed ? <ChevronRight size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
               <strong>{block.name}</strong>
-              <small>{tasks.length ? done + "/" + tasks.length + " hechas" : "Sin tareas aquí"}{minutes > 0 && " · " + durationLabel(minutes)}</small>
+              <small>{tasks.length ? done + "/" + tasks.length + " hechas · " + percent + " %" : "Sin tareas aquí"}{minutes > 0 && " · " + durationLabel(minutes)}</small>
+              {tasks.length > 0 && <ProgressBar value={progress} />}
             </button>
           )}
           <button className="icon-button" title="Cambiar nombre" aria-label={"Cambiar nombre de " + block.name} onClick={() => setEditing(!editing)}>

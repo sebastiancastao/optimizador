@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { acceptUpload } from "../app/cloud";
-import { addBlock, arrange, finishedBlocks, type LayoutItem, layoutFrom, layoutLimits, mergeLayout, placeItem, ungroup } from "../app/task-layout";
-import { newTask, settingsFrom, type Task, type WorkspaceData } from "../app/tasks";
+import { addBlock, arrange, blockProgress, finishedBlocks, type LayoutItem, layoutFrom, layoutLimits, mergeLayout, placeItem, ungroup } from "../app/task-layout";
+import { newSubtask, newTask, settingsFrom, type Task, type WorkspaceData } from "../app/tasks";
 import { workspaceApi } from "../worker/workspace-api.mjs";
 
 const now = Date.UTC(2026, 11, 28, 15);
@@ -10,6 +10,14 @@ const task = (id: string, extra: Partial<Task> = {}): Task => ({
   ...newTask({ title: id, category: "focus", description: "", goal: null, effort: 30, recurring: false }, now, id), ...extra,
 });
 const block = (...taskIds: string[]) => ({ id: "block", name: "Mañana", taskIds });
+
+test("a block's progress counts finished tasks and the subtasks already done", () => {
+  const steps = (...done: boolean[]) => done.map((value, index) => ({ ...newSubtask("Paso " + index), done: value }));
+  assert.equal(blockProgress([]), 0);
+  assert.equal(blockProgress([task("a", { finishedAt: now }), task("b")]), .5);
+  assert.equal(blockProgress([task("a", { finishedAt: now, subtasks: steps(false) }), task("b", { subtasks: steps(true, false) })]), .75);
+  assert.equal(blockProgress([task("a", { finishedAt: now })]), 1);
+});
 
 test("tasks and blocks move by their place, and nothing is lost", () => {
   const items: LayoutItem[] = ["a", block("b", "c"), "d"];

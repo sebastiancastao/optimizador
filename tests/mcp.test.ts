@@ -125,6 +125,17 @@ test("creates, times and finishes a task, and records a past habit, through the 
   assert.equal((await call("pulso_actualizar_tarea", { id, continuaDe: next.data.creada.id })).error, true, "no circles");
   assert.equal((await call("pulso_crear_tarea", { titulo: "Otra marca", categoria: "focus", cliente: "Vozy", continuaDe: id })).error, true);
   assert.equal((await call("pulso_buscar_tareas", { proyecto: "venta" })).data.total, 1);
+  // A continuation has the same steps with the same progress, also when it is linked later.
+  const stepsOf = async (of: string) => (await call("pulso_ver_tarea", { id: of })).data.pasos.map(({ titulo, hecho }: { titulo: string; hecho: boolean }) => titulo + (hecho ? " ✓" : ""));
+  const first = await call("pulso_crear_tarea", { titulo: "Video", categoria: "focus", cliente: "Acme", pasos: ["Guion", "Grabar"] });
+  await call("pulso_actualizar_tarea", { id: first.data.creada.id, pasosHechos: ["Guion"] });
+  const second = await call("pulso_crear_tarea", { titulo: "Video 2", categoria: "focus", continuaDe: first.data.creada.id, pasos: ["grabar", "Publicar"] });
+  assert.deepEqual(await stepsOf(second.data.creada.id), ["Guion ✓", "grabar", "Publicar"], second.text);
+  const late = await call("pulso_crear_tarea", { titulo: "Video 3", categoria: "focus", cliente: "Acme" });
+  await call("pulso_actualizar_tarea", { id: late.data.creada.id, continuaDe: second.data.creada.id, pasosHechos: ["Grabar"] });
+  assert.deepEqual(await stepsOf(late.data.creada.id), ["Guion ✓", "grabar ✓", "Publicar"]);
+  assert.deepEqual(await stepsOf(first.data.creada.id), ["Guion ✓", "Grabar"], "the previous one does not change");
+  for (const { data } of [late, second, first]) await call("pulso_eliminar_tarea", { id: data.creada.id });
   const changed = await call("pulso_actualizar_tarea", { id: next.data.creada.id, cliente: "Vozy" });
   assert.deepEqual([changed.data.tarea.proyecto, changed.data.tarea.continuaDe], [undefined, null]);
   await call("pulso_eliminar_tarea", { id: next.data.creada.id });

@@ -1,5 +1,5 @@
 import { clientKey } from "./clients";
-import { clientOf, elapsed, isAgentTask, isExampleTask, PROJECT_NAME_LIMIT, type Task } from "./tasks";
+import { clientOf, elapsed, isAgentTask, isExampleTask, newSubtask, PROJECT_NAME_LIMIT, SUBTASK_LIMIT, type Subtask, type Task } from "./tasks";
 
 /** A project belongs to one client: two clients can each have a "Web" without mixing them. */
 export const projectOf = (task: Pick<Task, "client" | "project">) => clientOf(task) ? task.project?.trim() || null : null;
@@ -15,6 +15,30 @@ export function previousOf(task: Task, tasks: Task[]) {
 }
 
 export const nextOf = (task: Task, tasks: Task[]) => tasks.filter((item) => item.follows === task.id && item.id !== task.id && sameClient(item, task));
+
+/**
+ * The subtasks of a task that continues another: those of the previous one with the same progress, then its own.
+ * A step both have, by its title, is kept once and counts as done if either has it done. Returns own when it adds nothing.
+ */
+export function inheritSubtasks(previous: Pick<Task, "subtasks">, own: Subtask[] = []): Subtask[] {
+  const rest = [...own];
+  let room = SUBTASK_LIMIT - own.length;
+  let changed = false;
+  const inherited = (previous.subtasks ?? []).flatMap((step): Subtask[] => {
+    const index = rest.findIndex(({ title }) => title.trim().toLocaleLowerCase("es") === step.title.trim().toLocaleLowerCase("es"));
+    if (index >= 0) {
+      const [mine] = rest.splice(index, 1);
+      if (mine.done || !step.done) return [mine];
+      changed = true;
+      return [{ ...mine, done: true }];
+    }
+    if (room <= 0) return [];
+    room--;
+    changed = true;
+    return [{ ...newSubtask(step.title), done: step.done }];
+  });
+  return changed ? [...inherited, ...rest] : own;
+}
 
 const lastMoment = (task: Task) => Math.max(task.createdAt, task.finishedAt ?? 0, task.sessions.at(-1)?.end ?? 0, task.runningSince ?? 0);
 

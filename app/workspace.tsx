@@ -9,7 +9,7 @@ import { type DragEvent, type FormEvent, Fragment, type HTMLAttributes, type Key
 import { BottleneckButton, BottleneckFields, BottleneckForm } from "./bottleneck-ui";
 import { ReworkBadge, ReworkForm, ReworkHistory, type ReworkRequest } from "./rework-ui";
 import { LinkBadges, LinkFields, ProjectForm, ProjectsSection, type ProjectTarget } from "./projects-ui";
-import { matchProject, previousOptions, projectOf, saveProject } from "./projects";
+import { inheritSubtasks, matchProject, previousOptions, projectOf, saveProject } from "./projects";
 import ActionRecommendations from "./action-recommendations";
 import { parallelPlan } from "./agent-parallel";
 import AgentParallelCard from "./agent-parallel-card";
@@ -50,7 +50,7 @@ import { REWARD_POINTS, rewardReason } from "./rewards";
 import StrategyView from "./strategy-view";
 import SystemInsights from "./system-insights";
 import SystemView from "./system-view";
-import { BlockForm, BlockRow, BlockSelect, MoveButtons, type Steps } from "./task-blocks";
+import { BlockForm, BlockRow, BlockSelect, MoveButtons, ProgressBar, type Steps } from "./task-blocks";
 import { addBlock, arrange, blocksOf, blockWith, changeBlock, type DropPlace, finishedBlocks, type LayoutItem, layoutLimits, placeItem, type TaskBlock, ungroup } from "./task-layout";
 import {
   agentPrompt, bottleneckOf, type BottleneckReport, categories, type Category, CLIENT_NAME_LIMIT, type ClientTargets, clientOf, clockTime, dayKey, durationLabel, elapsed,
@@ -850,6 +850,7 @@ export default function Workspace() {
           openTask={openTask} openQuality={editTask && !editTask.quality ? () => openQuality(editTask.id) : undefined}
           continueTask={editTask && clientOf(editTask) ? () => setOverlay({ kind: "task", draft: {
             client: clientOf(editTask), project: projectOf(editTask), follows: editTask.id, category: editTask.category, execution: editTask.execution,
+            subtasks: inheritSubtasks(editTask),
           } }) : undefined}
           openRework={editTask && editTask.finishedAt !== null ? () => setOverlay({ kind: "rework", id: editTask.id }) : undefined}
           save={(fields, action, status, finishedAt, report) => saveTask(fields, editTask?.id, action, status, finishedAt, report)}
@@ -1230,7 +1231,8 @@ function TaskList({ tasks: allTasks, linkable, now, filter, setFilter, edit, tra
                     </span>
                   )}
                   <button className="task-title" onClick={() => edit(task.id)}><span className={"task-category-icon " + task.category}><Icon size={17} /></span><span className="task-title-text"><strong>{task.title}</strong>
-                    <TaskSubtitle task={task}><LinkBadges task={task} tasks={linkable} /><ReworkBadge task={task} /><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle></span></button>
+                    <TaskSubtitle task={task}><LinkBadges task={task} tasks={linkable} /><ReworkBadge task={task} /><QualityBadge task={task} state={quality} /><RewardBadge task={task} /></TaskSubtitle>
+                    {progress.total > 0 && <ProgressBar value={progress.done / progress.total} />}</span></button>
                   {progress.total > 0 && (
                     <button className={"subtask-toggle" + (progress.done === progress.total ? " complete" : "")} aria-expanded={open} aria-controls={open ? panelId : undefined}
                       title={open ? "Ocultar subtareas" : "Ver subtareas"} aria-label={progress.done + " de " + progress.total + " subtareas completadas. " + (open ? "Ocultar" : "Ver") + " subtareas de " + task.title}
@@ -1478,6 +1480,19 @@ function TaskEditor({ tasks, continueTask, task, draft, now, clients, defaultCli
   const typedClient = cleanClientName(client);
   const [project, setProject] = useState(initial?.project ?? "");
   const [follows, setFollows] = useState(initial?.follows ?? "");
+  // The list as it was brought from a previous task: untouched, choosing another one replaces it.
+  const [brought, setBrought] = useState<Subtask[] | null>(!task && initial?.follows ? subtasks : null);
+  const previous = previousOptions(tasks, matchClient(client, clients) ?? null, task?.id).find(({ id }) => id === follows);
+  const withPrevious = previous ? inheritSubtasks(previous, subtasks) : subtasks;
+
+  function chooseFollows(id: string, chosen?: Task) {
+    setFollows(id);
+    if (subtasks.length && subtasks !== brought) return;
+    const list = chosen ? inheritSubtasks(chosen) : [];
+    setSubtasks(list);
+    setBrought(list);
+  }
+
   const [category, setCategory] = useState<Category>(initial?.category ?? "focus");
   const [reward, setReward] = useState<RewardMode>(initial?.reward ?? "auto");
   const [execution, setExecution] = useState<Execution>(initial?.execution ?? "personal");
@@ -1557,7 +1572,8 @@ function TaskEditor({ tasks, continueTask, task, draft, now, clients, defaultCli
             placeholder={clients.length ? "Elige uno o escribe un cliente nuevo" : "Ej. Acme"} autoComplete="off" />
           <datalist id="client-options">{clients.map((name) => <option key={name} value={name} />)}</datalist>
         </label>
-        <LinkFields task={task} tasks={tasks} client={matchClient(client, clients) ?? null} project={project} setProject={setProject} follows={follows} setFollows={setFollows}
+        <LinkFields task={task} tasks={tasks} client={matchClient(client, clients) ?? null} project={project} setProject={setProject} follows={follows} setFollows={chooseFollows}
+          bringSubtasks={withPrevious !== subtasks ? () => setSubtasks(withPrevious) : undefined}
           open={openTask} continueTask={continueTask} />
         {task && (
           <div className={isFinished ? "form-grid status-grid" : undefined}>
@@ -1582,6 +1598,7 @@ function TaskEditor({ tasks, continueTask, task, draft, now, clients, defaultCli
         <label>Descripción <span className="optional">(opcional)</span><textarea rows={2} maxLength={1200} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="¿Qué necesitas hacer?" /></label>
         <fieldset className="subtask-editor">
           <legend>Subtareas <span className="optional">{subtasks.length ? "(" + subtasks.filter((item) => item.done).length + "/" + subtasks.length + ")" : "(opcional)"}</span></legend>
+          {subtasks.length > 0 && <ProgressBar value={subtasks.filter((item) => item.done).length / subtasks.length} />}
           {subtasks.length > 0 && (
             <ul>
               {subtasks.map((subtask, index) => (

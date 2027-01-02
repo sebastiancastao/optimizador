@@ -8,7 +8,7 @@ import { workspaceApi } from "../worker/workspace-api.mjs";
 import { parallelPlan } from "../app/agent-parallel";
 import { actionTypeLabels, breakdown, minutesIn, repeatedActions, tasksInPeriod } from "../app/actions";
 import { bottlenecksPayload, bottleneckStats } from "../app/bottlenecks";
-import { matchProject, nextOf, previousOf, previousOptions, projectOf, sameClient } from "../app/projects";
+import { inheritSubtasks, matchProject, nextOf, previousOf, previousOptions, projectOf, sameClient } from "../app/projects";
 import { reworksPayload, reworkStats } from "../app/reworks";
 import { type CheckinFields, live, newCheckin, putRecord, wellbeingLimits } from "../app/checkins";
 import { DAY, focusOnDay, tasksForDay, timeOnDay } from "../app/day";
@@ -946,13 +946,13 @@ export function createServer(env: Env) {
       categoria: category,
       cliente: z.string().trim().max(60).optional().describe("Si continúa otra tarea, por defecto el de esa tarea"),
       proyecto: z.string().trim().max(80).optional().describe("Proyecto del cliente del que forma parte"),
-      continuaDe: z.string().optional().describe("id de la tarea del mismo cliente a la que da continuidad"),
+      continuaDe: z.string().optional().describe("id de la tarea del mismo cliente a la que da continuidad: hereda sus pasos con el mismo avance"),
       descripcion: z.string().max(1200).optional(),
       horaMeta: localDate.optional().describe("Cuándo debe estar terminada (AAAA-MM-DD HH:MM, Bogotá)"),
       inicioPrevisto: localDate.optional(),
       minutosPrevistos: z.number().int().min(1).max(10080).optional(),
       recurrente: z.boolean().optional(),
-      pasos: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+      pasos: z.array(z.string().trim().min(1).max(200)).max(50).optional().describe("Si continúa otra tarea, solo los pasos que no estén en ella"),
       porAgenteDeIA: z.boolean().optional().describe("true si la hará un agente de IA en lugar del usuario"),
       iniciar: z.boolean().optional().describe("Arrancar el cronómetro ya"),
     },
@@ -966,11 +966,13 @@ export function createServer(env: Env) {
     const plannedStart = args.inicioPrevisto ? parseLocal(args.inicioPrevisto, "00:00") : null;
     if (goal !== null && plannedStart !== null && plannedStart >= goal) throw new PulsoError("El inicio previsto debe ser anterior a la hora meta.");
     const tasks = await load(env);
-    const client = args.cliente || (args.continuaDe ? clientOf(findTask(tasks, args.continuaDe)) : null);
+    const previous = args.continuaDe ? findTask(tasks, args.continuaDe) : undefined;
+    const client = args.cliente || (previous ? clientOf(previous) : null);
+    const steps = (args.pasos ?? []).map(newSubtask);
     const task = newTask({
       title: args.titulo, category: args.categoria, client, ...linkFields(args, { client }, tasks), description: args.descripcion ?? "",
       goal, effort: args.minutosPrevistos ?? null, recurring: args.recurrente ?? false, plannedStart,
-      execution: args.porAgenteDeIA ? "agent" : "personal", subtasks: (args.pasos ?? []).map(newSubtask), quality: null, reward: "auto",
+      execution: args.porAgenteDeIA ? "agent" : "personal", subtasks: previous ? inheritSubtasks(previous, steps) : steps, quality: null, reward: "auto",
     }, now);
     let next = [task, ...tasks];
     if (args.iniciar) next = trackTask(next, task.id, "start", now);
@@ -1037,7 +1039,7 @@ export function createServer(env: Env) {
       descripcion: z.string().max(1200).optional(),
       cliente: z.string().trim().max(60).nullable().optional().describe("null o vacío para quitarlo"),
       proyecto: z.string().trim().max(80).nullable().optional().describe("Proyecto del cliente; null para quitarla del proyecto"),
-      continuaDe: z.string().nullable().optional().describe("id de la tarea del mismo cliente que continúa; null para quitar el enlace"),
+      continuaDe: z.string().nullable().optional().describe("id de la tarea del mismo cliente que continúa: hereda sus pasos con el mismo avance; null para quitar el enlace"),
       categoria: category.optional(),
       horaMeta: localDate.nullable().optional().describe("null para quitarla"),
       minutosPrevistos: z.number().int().min(1).max(10080).nullable().optional(),
@@ -1069,7 +1071,7 @@ export function createServer(env: Env) {
     if (goal !== null && task.plannedStart != null && task.plannedStart >= goal) throw new PulsoError("La hora meta debe ser posterior al inicio previsto.");
     const marks = new Set((args.pasosHechos ?? []).map((value) => value.trim().toLocaleLowerCase("es")));
     const subtasks = [
-      ...(task.subtasks ?? []).map((step) => marks.has(step.id.toLocaleLowerCase("es")) || marks.has(step.title.trim().toLocaleLowerCase("es")) ? { ...step, done: true } : step),
+      ...(args.continuaDe ? inheritSubtasks(findTask(tasks, args.continuaDe), task.subtasks) : task.subtasks ?? []).map((step) => marks.has(step.id.toLocaleLowerCase("es")) || marks.has(step.title.trim().toLocaleLowerCase("es")) ? { ...step, done: true } : step),
       ...(args.pasosNuevos ?? []).map(newSubtask),
     ];
     if (subtasks.length > 50) throw new PulsoError("Una tarea admite como máximo 50 pasos.");

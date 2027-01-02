@@ -2,7 +2,7 @@
 
 import { ArrowRight, ChevronDown, CornerDownRight, FolderKanban, Link2, Pencil, Plus } from "lucide-react";
 import { type FormEvent, useState } from "react";
-import { cleanProjectName, matchProject, nextOf, previousOf, previousOptions, projectGroups, projectKey, projectNames, projectOf, sameClient } from "./projects";
+import { cleanProjectName, inheritSubtasks, matchProject, nextOf, previousOf, previousOptions, projectGroups, projectKey, projectNames, projectOf, sameClient } from "./projects";
 import { durationLabel, goalLabel, PROJECT_NAME_LIMIT, shownStatus, statusLabel, type Task, type TaskFields } from "./tasks";
 
 export function LinkBadges({ task, tasks }: { task: Task; tasks: Task[] }) {
@@ -15,9 +15,9 @@ export function LinkBadges({ task, tasks }: { task: Task; tasks: Task[] }) {
 }
 
 /** The project and the previous task, inside the task editor. client: the name typed there. */
-export function LinkFields({ task, tasks, client, project, setProject, follows, setFollows, open, continueTask }: {
-  task?: Task; tasks: Task[]; client: string | null; project: string; setProject: (name: string) => void; follows: string; setFollows: (id: string) => void;
-  open: (id: string) => void; continueTask?: () => void;
+export function LinkFields({ task, tasks, client, project, setProject, follows, setFollows, bringSubtasks, open, continueTask }: {
+  task?: Task; tasks: Task[]; client: string | null; project: string; setProject: (name: string) => void; follows: string; setFollows: (id: string, previous?: Task) => void;
+  /** Missing when the previous task has no subtasks or progress to add. */ bringSubtasks?: () => void; open: (id: string) => void; continueTask?: () => void;
 }) {
   const options = previousOptions(tasks, client, task?.id);
   const selected = options.find(({ id }) => id === follows);
@@ -33,8 +33,8 @@ export function LinkFields({ task, tasks, client, project, setProject, follows, 
           <label>Proyecto<input list="project-options" maxLength={PROJECT_NAME_LIMIT} value={project} onChange={(event) => setProject(event.target.value)} placeholder="Ej. Lanzamiento web" autoComplete="off" />
             <datalist id="project-options">{projectNames(tasks, client).map((name) => <option key={name} value={name} />)}</datalist></label>
           <label>Continúa a<span className="select-wrap"><select value={selected ? follows : ""} disabled={!options.length} onChange={(event) => {
-            setFollows(event.target.value);
             const previous = options.find(({ id }) => id === event.target.value);
+            setFollows(event.target.value, previous);
             if (previous && !project.trim()) setProject(projectOf(previous) ?? "");
           }}>
             <option value="">{options.length ? "Ninguna tarea" : "No hay otras tareas"}</option>
@@ -46,6 +46,7 @@ export function LinkFields({ task, tasks, client, project, setProject, follows, 
       {(selected || next.length > 0 || continueTask) && (
         <div className="link-list">
           {selected && <span><CornerDownRight size={13} aria-hidden="true" />Viene de <button type="button" className="link-button" onClick={() => open(selected.id)}>{selected.title}</button></span>}
+          {selected && bringSubtasks && <button type="button" className="link-button" onClick={bringSubtasks}>Traer sus subtareas y su avance</button>}
           {next.map((item) => <span key={item.id}><ArrowRight size={13} aria-hidden="true" />Sigue en <button type="button" className="link-button" onClick={() => open(item.id)}>{item.title}</button></span>)}
           {continueTask && <button type="button" className="link-button" onClick={continueTask}>Crear su continuación</button>}
         </div>
@@ -84,7 +85,7 @@ export function ProjectsSection({ tasks, client, now, open, add, edit }: {
               <button className="icon-button" title={group.name ? "Editar proyecto" : "Convertir en proyecto"} aria-label={(group.name ? "Editar proyecto " : "Convertir en proyecto: ") + title}
                 onClick={() => edit({ client, name: group.name, ids: group.tasks.map(({ id }) => id) })}><Pencil size={14} /></button>
               <button className="icon-button" title="Añadir tarea" aria-label={"Añadir tarea a " + title}
-                onClick={() => add({ client, project: group.name, ...(group.name ? {} : { follows: last.id }), category: last.category })}><Plus size={16} /></button>
+                onClick={() => add({ client, project: group.name, ...(group.name ? {} : { follows: last.id, subtasks: inheritSubtasks(last) }), category: last.category })}><Plus size={16} /></button>
             </div>
             <span className="balance-track" aria-hidden="true"><span className="balance-fill" style={{ width: group.done / group.tasks.length * 100 + "%" }} /></span>
             <ol>{visible.map((task) => {

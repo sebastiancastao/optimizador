@@ -1,4 +1,4 @@
-import type { Task } from "./tasks";
+import { subtaskProgress, type Task } from "./tasks";
 import * as shared from "../worker/layout-data.mjs";
 
 /** A named group of tasks in "Mis tareas". */
@@ -16,6 +16,15 @@ export const layoutFrom = shared.layoutFrom as (value: unknown) => TaskLayout | 
 const idOf = (item: LayoutItem) => typeof item === "string" ? item : item.id;
 export const blocksOf = (items: LayoutItem[]) => items.filter((item): item is TaskBlock => typeof item !== "string");
 export const blockWith = (items: LayoutItem[], taskId: string) => blocksOf(items).find((block) => block.taskIds.includes(taskId));
+
+/** How much of a block is done, from 0 to 1. An open task counts for the part of its subtasks already done. */
+export function blockProgress(tasks: Task[]) {
+  const parts = tasks.map((task) => {
+    const { done, total } = subtaskProgress(task);
+    return task.finishedAt !== null ? 1 : total ? done / total : 0;
+  });
+  return parts.length ? parts.reduce((sum, part) => sum + part, 0) / parts.length : 0;
+}
 
 /** The blocks whose tasks are all finished, the last one finished first. An empty block is still waiting for tasks. */
 export function finishedBlocks(items: LayoutItem[], tasks: Task[]): TaskBlock[] {
