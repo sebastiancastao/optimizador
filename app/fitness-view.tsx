@@ -48,19 +48,21 @@ function ProfileForm({ profile, save }: { profile: BodyProfile | null; save: (pr
   const [height, setHeight] = useState(profile?.height ? String(profile.height) : "");
   const [sex, setSex] = useState(profile?.sex ?? "");
   const [goal, setGoal] = useState(profile?.goalWeight ? String(profile.goalWeight) : "");
+  const [birth, setBirth] = useState(profile?.birth ?? "");
   return (
     <details className="card profile-form" open={!profile?.height}><summary><h2>Tu perfil</h2></summary>
       <form className="task-form" onSubmit={(event) => {
         event.preventDefault();
-        save({ id: "me", height: height ? Number(height) : null, sex: sex === "" ? null : sex as "female" | "male", goalWeight: goal ? Number(goal) : null, updatedAt: Math.max(Date.now(), (profile?.updatedAt ?? 0) + 1) });
+        save({ id: "me", height: height ? Number(height) : null, sex: sex === "" ? null : sex as "female" | "male", goalWeight: goal ? Number(goal) : null, birth: birth || null, updatedAt: Math.max(Date.now(), (profile?.updatedAt ?? 0) + 1) });
       }}>
         <div className="measure-grid">
           <label>Estatura (cm)<input type="number" inputMode="decimal" step={0.1} min={90} max={250} value={height} onChange={(event) => setHeight(event.target.value)} /></label>
-          <label>Fórmula de grasa corporal<select value={sex} onChange={(event) => setSex(event.target.value)}><option value="">Sin elegir</option><option value="female">Mujer</option><option value="male">Hombre</option></select></label>
+          <label>Fecha de nacimiento<input type="date" min="1900-01-01" max={dayKey(Date.now())} value={birth} onChange={(event) => setBirth(event.target.value)} /></label>
+          <label>Sexo, para las fórmulas<select value={sex} onChange={(event) => setSex(event.target.value)}><option value="">Sin elegir</option><option value="female">Mujer</option><option value="male">Hombre</option></select></label>
           <label>Peso objetivo (kg)<input type="number" inputMode="decimal" step={0.1} min={20} max={400} value={goal} onChange={(event) => setGoal(event.target.value)} /></label>
           <button className="button secondary" type="submit">Guardar perfil</button>
         </div>
-        <p className="form-hint">Con tu estatura, cintura y cuello (y cadera, si eliges mujer) Pulso estima tu grasa corporal.</p>
+        <p className="form-hint">Con tu estatura, cintura y cuello (y cadera, si eliges mujer) Pulso estima tu grasa corporal. Con tu peso y tu fecha de nacimiento, también lo que gastas en reposo.</p>
       </form>
     </details>
   );
@@ -116,7 +118,7 @@ export default function FitnessView({ tasks, plans, findings, now, saveMeasure, 
   const [all, setAll] = useState(false);
   return (
     <div className="wellbeing fitness-view">
-      <TrainingView plans={plans} now={now} saveWorkout={saveWorkout} saveWalk={saveWalk} saveMeal={saveMeal} remove={remove} />
+      <TrainingView plans={plans} now={now} resting={data.resting} restingMissing={data.restingMissing} saveWorkout={saveWorkout} saveWalk={saveWalk} saveMeal={saveMeal} remove={remove} />
       <MeasureForm now={now} last={history[0]} save={saveMeasure} />
       <ProfileForm key={profile?.updatedAt ?? 0} profile={profile} save={saveProfile} />
       {measures.length > 0 && <div className="fitness-facts">{facts.map(({ label, value, detail }) => <div className="card metric" key={label}><div className="metric-label">{label}</div><div className="metric-value">{value}</div><div className="metric-detail">{detail}</div></div>)}</div>}

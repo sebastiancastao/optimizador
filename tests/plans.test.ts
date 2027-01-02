@@ -3,16 +3,16 @@ import { test } from "node:test";
 import { newCheckin } from "../app/checkins";
 import { acceptUpload } from "../app/cloud";
 import { emotionFrom, levelsFromReading, rankEmotions, sameReader } from "../app/emotions";
-import { fitness, navyFat, trendOf } from "../app/fitness";
+import { fitness, navyFat, trendOf, restingEnergy } from "../app/fitness";
 import { type BodyProfile, livePlans, mergePlans, newMeasure, plansFrom, putPlan, removePlan, type SavedAnalysis } from "../app/plans";
 import { feedbackLoops, leveragePoints } from "../app/saved-analyses";
-import { energyDay, recentDays } from "../app/training";
+import { dayBalance, type EnergyDay, energyDay, recentDays } from "../app/training";
 import { fromLocalTime, settingsFrom, type WorkspaceData } from "../app/tasks";
 import { wellbeingFrom } from "../worker/wellbeing-data.mjs";
 
 const day = 86_400_000;
 const now = fromLocalTime("2026-12-14", "15:00");
-const profile = (fields: Partial<BodyProfile> = {}): BodyProfile => ({ id: "me", height: 175, sex: "male", goalWeight: null, updatedAt: now, ...fields });
+const profile = (fields: Partial<BodyProfile> = {}): BodyProfile => ({ id: "me", height: 175, sex: "male", goalWeight: null, birth: null, updatedAt: now, ...fields });
 const weekly = (weights: number[], waists: number[] = []) => weights.map((weight, index) => newMeasure({ weight, waist: waists[index] ?? null }, now - (weights.length - 1 - index) * 7 * day));
 
 test("records from two devices join, deletions reach both, and broken ones are dropped", () => {
@@ -101,4 +101,28 @@ test("the energy of a day adds up what is known and tells nothing apart from zer
   const removed = removePlan(plans, "walks", "2026-12-14", 5);
   assert.equal(energyDay(mergePlans(plans, removed), "2026-12-14").walking, null);
   assert.equal(plansFrom({ workouts: [{ id: "w2", at, name: "Sin ejercicios", exercises: [], updatedAt: 1 }], walks: [{ id: "other", at, kcal: 1, updatedAt: 1 }], meals: [{ id: "m", at, kcal: -5, updatedAt: 1 }] }), null);
+});
+
+test("resting energy: the formula fits what is known, and says what is missing", () => {
+  const rest = (weight: number | null, fat: number | null, source: "measured" | "tape" | null, fields: Partial<BodyProfile> = {}) =>
+    restingEnergy({ weight, fat, fatSource: source }, profile({ height: 180, ...fields }), "2026-12-14");
+  const known = { birth: "1996-12-14" };
+  assert.deepEqual(rest(80, null, null, known).resting, { kcal: 1780, low: 1600, high: 1960, formula: "mifflin" });
+  assert.equal(rest(80, null, null, { birth: "1996-12-15" }).resting!.kcal, 1790, "one day before the birthday is a year less");
+  assert.equal(rest(60, null, null, { ...known, height: 165, sex: "female" }).resting!.kcal, 1320);
+  assert.equal(rest(80, 20, "tape", known).resting!.formula, "mifflin");
+  assert.deepEqual([rest(80, 20, "measured", known).resting!.formula, rest(80, 20, "tape").resting!.kcal], ["katch", 1750]);
+  assert.equal(rest(null, 20, "tape").missing, "tu peso");
+  assert.equal(rest(80, null, null).missing, "tu fecha de nacimiento");
+  assert.equal(rest(60, 20, "measured", { birth: "2010-01-01" }).resting, null);
+  const stored = (birth: string) => livePlans(putPlan(undefined, "profile", profile({ birth })), "profile")[0].birth;
+  assert.deepEqual([stored("1996-02-29"), stored("1997-02-29"), stored("2999-01-01")], ["1996-02-29", null, null]);
+});
+
+test("the balance of a day is only shown when it does not mislead", () => {
+  const day = (fields: Partial<EnergyDay>): EnergyDay => ({ ...energyDay(undefined, "2026-12-13"), eaten: 2000, burned: 300, ...fields });
+  const of = (fields: Partial<EnergyDay>, resting: number | null = 1800) => dayBalance(day(fields), resting, "2026-12-14");
+  assert.deepEqual(of({}), { spent: 2460, balance: -460, why: null });
+  assert.equal(of({}, null).spent, null);
+  for (const fields of [{ eaten: null }, { unknownMeals: 1 }, { date: "2026-12-14" }, { eaten: 260 }]) assert.equal(of(fields).balance, null);
 });

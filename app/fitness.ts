@@ -53,10 +53,32 @@ export function navyFat({ waist, neck, hip }: Pick<Measure, "waist" | "neck" | "
   return fat >= 2 && fat <= 75 ? Math.round(fat * 10) / 10 : null;
 }
 
+/** What the body burns in 24 hours of complete rest. low and high: the usual error of the formulas, 10 %. */
+export type Resting = { kcal: number; low: number; high: number; formula: "katch" | "mifflin" };
+export const ageOn = (birth: string, date: string) => Number(date.slice(0, 4)) - Number(birth.slice(0, 4)) - (date.slice(5) < birth.slice(5) ? 1 : 0);
+
+/**
+ * Katch-McArdle with a measured body fat; otherwise Mifflin-St Jeor, which needs the age. Fat from the tape is the last choice: it can be 4 points off.
+ * missing: what to add to get it, in words.
+ */
+export function restingEnergy({ weight, fat, fatSource }: { weight: number | null; fat: number | null; fatSource: Fitness["fatSource"] }, profile: BodyProfile | null, date: string): { resting: Resting | null; missing: string | null } {
+  const age = profile?.birth ? ageOn(profile.birth, date) : null;
+  if (age !== null && age < 18) return { resting: null, missing: "una fórmula para tu edad: estas son para adultos" };
+  if (weight === null) return { resting: null, missing: "tu peso" };
+  const katch = fat === null ? null : 370 + 21.6 * weight * (1 - fat / 100);
+  const mifflin = age !== null && profile?.height && profile.sex ? 10 * weight + 6.25 * profile.height - 5 * age + (profile.sex === "male" ? 5 : -161) : null;
+  const formula = katch !== null && (fatSource === "measured" || mifflin === null) ? "katch" : "mifflin";
+  const value = formula === "katch" ? katch : mifflin;
+  if (value === null) return { resting: null, missing: [!profile?.height && "tu estatura", !profile?.sex && "tu sexo", age === null && "tu fecha de nacimiento"].filter(Boolean).join(", ") };
+  const ten = (number: number) => Math.round(number / 10) * 10;
+  return { resting: { kcal: ten(value), low: ten(value * 0.9), high: ten(value * 1.1), formula }, missing: null };
+}
+
 export type Insight = { id: string; tone: "positive" | "warning" | "neutral"; title: string; detail: string };
 export type Fitness = {
   trends: Partial<Record<MeasureKey, Trend>>;
   bmi: number | null; waistToHeight: number | null; fat: number | null; fatSource: "measured" | "tape" | null; lean: number | null;
+  resting: Resting | null; restingMissing: string | null;
   /** Minutes of exercise by week, oldest first; the last one is the seven days up to today. */
   exercise: { start: string; minutes: number }[];
   goal: { remaining: number; from: number | null; to: number | null; expected: number | null } | null;
@@ -123,8 +145,10 @@ export function fitness(measures: Measure[], profile: BodyProfile | null, tasks:
   const lastAt = Math.max(0, ...measures.map(({ at }) => at));
   if (lastAt && now - lastAt > 10 * DAY) say("stale", "neutral", "Hace " + Math.floor((now - lastAt) / DAY) + " días que no te mides", "Una vez por semana, a la misma hora y en ayunas, basta para ver la tendencia.");
   const order = { warning: 0, positive: 1, neutral: 2 };
+  const fatSource = latest("fat") !== null ? "measured" : tape !== null ? "tape" : null;
+  const { resting, missing } = restingEnergy({ weight, fat, fatSource }, profile, dayKey(now));
   return {
-    trends, bmi, waistToHeight, fat, fatSource: latest("fat") !== null ? "measured" : tape !== null ? "tape" : null, lean: weight !== null && fat !== null ? weight * (1 - fat / 100) : null,
+    trends, bmi, waistToHeight, fat, fatSource, resting, restingMissing: missing, lean: weight !== null && fat !== null ? weight * (1 - fat / 100) : null,
     exercise, goal, insights: insights.sort((a, b) => order[a.tone] - order[b.tone]),
   };
 }
@@ -134,11 +158,15 @@ export function fitnessPayload(data: Fitness, profile: BodyProfile | null) {
   const round = (value: number | null) => value === null ? null : Math.round(value * 100) / 100;
   return {
     nota: "Estimaciones para adultos, no un diagnóstico. No propongas dietas extremas ni bajar de un peso saludable.",
-    perfil: profile && { estaturaCm: profile.height, sexo: profile.sex && { female: "mujer", male: "hombre" }[profile.sex], pesoObjetivoKg: profile.goalWeight },
+    perfil: profile && { estaturaCm: profile.height, sexo: profile.sex && { female: "mujer", male: "hombre" }[profile.sex], pesoObjetivoKg: profile.goalWeight, fechaDeNacimiento: profile.birth },
     medidas: Object.fromEntries(measureKeys.flatMap((key) => { const trend = data.trends[key]; return trend ? [[measureInfo[key].label + " (" + measureInfo[key].unit + ")", {
       ultima: trend.latest, fecha: dayKey(trend.points.at(-1)!.at), registros: trend.points.length, cambioTotal: round(trend.change), cambioPorSemana: round(trend.perWeek), tendenciaClara: trend.clear,
     }]] : []; })),
     indiceDeMasaCorporal: round(data.bmi), cinturaEntreEstatura: round(data.waistToHeight), grasaCorporal: data.fat, origenDeLaGrasa: data.fatSource && { measured: "medida", tape: "estimada con cinta métrica" }[data.fatSource], masaMagraKg: round(data.lean),
+    gastoEnReposo: data.resting ? {
+      kcalAlDia: data.resting.kcal, entre: [data.resting.low, data.resting.high], formula: data.resting.formula === "katch" ? "Katch-McArdle, con la grasa corporal" : "Mifflin-St Jeor, con peso, estatura, edad y sexo",
+      nota: "Estimación de 24 h de reposo total, con el último peso registrado. El error habitual es de un 10 %.",
+    } : { kcalAlDia: null, falta: data.restingMissing },
     minutosDeEjercicioPorSemana: data.exercise, llegadaAlObjetivo: data.goal?.expected ? { antes: dayKey(data.goal.from!), probable: dayKey(data.goal.expected), despues: data.goal.to && data.goal.to < 8.64e15 ? dayKey(data.goal.to) : null } : null,
     lecturas: data.insights.map(({ title, detail }) => title + ". " + detail),
   };

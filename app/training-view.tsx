@@ -4,8 +4,9 @@ import { Dumbbell, Flame, Footprints, Pencil, Plus, Trash2, Utensils, X } from "
 import { useMemo, useState } from "react";
 import { newRecordId } from "./checkins";
 import { energyRanges, type Exercise, type Meal, type Plans, plansLimits, type Walk, type Workout } from "./plans";
+import type { Resting } from "./fitness";
 import { dayKey, fromLocalTime } from "./tasks";
-import { energyDay, exerciseText, recentDays, workoutKcal } from "./training";
+import { dayBalance, energyDay, exerciseText, recentDays, workoutKcal } from "./training";
 
 export type TrainingActions = {
   saveWorkout: (workout: Workout) => void; saveWalk: (walk: Walk) => void; saveMeal: (meal: Meal) => void;
@@ -102,7 +103,7 @@ function MealForm({ date, save }: { date: string; save: (meal: Meal) => void }) 
   );
 }
 
-export default function TrainingView({ plans, now, saveWorkout, saveWalk, saveMeal, remove }: TrainingActions & { plans: Plans | undefined; now: number }) {
+export default function TrainingView({ plans, now, resting, restingMissing, saveWorkout, saveWalk, saveMeal, remove }: TrainingActions & { plans: Plans | undefined; now: number; resting: Resting | null; restingMissing: string | null }) {
   const today = dayKey(now);
   const [picked, setPicked] = useState<string | null>(null);
   const date = picked ?? today;
@@ -110,9 +111,10 @@ export default function TrainingView({ plans, now, saveWorkout, saveWalk, saveMe
   const day = useMemo(() => energyDay(plans, date), [plans, date]);
   const week = useMemo(() => recentDays(plans, fromLocalTime(today, "12:00"), 7), [plans, today]);
   const pick = (value: string) => { setPicked(value && value < today ? value : null); setEditing(null); };
+  const { spent, balance, why } = dayBalance(day, resting?.kcal ?? null, today);
   const facts = [
     { label: "Quemadas en ejercicio", value: day.exercise }, { label: "Quemadas caminando", value: day.walking },
-    { label: "Total quemado", value: day.burned }, { label: "Consumidas", value: day.eaten, detail: [day.protein === null ? "" : whole(day.protein) + " g de proteína", day.unknownMeals ? day.unknownMeals + " sin calorías" : ""].filter(Boolean).join(" · ") },
+    { label: "En reposo, al día", value: resting?.kcal ?? null, detail: resting ? "Entre " + whole(resting.low) + " y " + whole(resting.high) : "Falta " + restingMissing }, { label: "Consumidas", value: day.eaten, detail: [day.protein === null ? "" : whole(day.protein) + " g de proteína", day.unknownMeals ? day.unknownMeals + " sin calorías" : ""].filter(Boolean).join(" · ") },
   ];
   const form = (workout: Workout | null) => <WorkoutForm key={date + (workout?.id ?? "")} date={date} workout={workout} save={saveWorkout} close={() => setEditing(null)} />;
   return (
@@ -120,6 +122,8 @@ export default function TrainingView({ plans, now, saveWorkout, saveWalk, saveMe
       <header><h2 id="training-heading"><Flame size={18} aria-hidden="true" />Entrenamientos y calorías</h2>
         <label>Día<input type="date" max={today} value={date} onChange={(event) => pick(event.target.value)} /></label></header>
       <dl className="energy-facts">{facts.map(({ label, value, detail }) => <div key={label}><dt>{label}</dt><dd>{kcalText(value)}{detail && <small>{detail}</small>}</dd></div>)}</dl>
+      {spent !== null && <p className="energy-balance"><strong>Gasto total aproximado: {whole(spent)} kcal.</strong> {balance === null ? why + " Por eso no se calcula el balance."
+        : Math.abs(balance) <= spent * 0.1 ? "Consumiste más o menos lo que gastaste." : "Consumiste unas " + whole(Math.abs(balance)) + " kcal " + (balance < 0 ? "menos" : "más") + " de lo que gastaste."}</p>}
 
       <h3><Dumbbell size={16} aria-hidden="true" />Ejercicios</h3>
       {day.workouts.map((workout) => editing === workout.id ? <div key={workout.id}>{form(workout)}</div> : (
@@ -145,7 +149,7 @@ export default function TrainingView({ plans, now, saveWorkout, saveWalk, saveMe
         <thead><tr><th scope="col">Día</th><th scope="col">Ejercicio</th><th scope="col">Caminando</th><th scope="col">Quemado</th><th scope="col">Consumido</th></tr></thead>
         <tbody>{week.map((item) => <tr key={item.date} className={item.date === date ? "chosen" : undefined}><th scope="row"><button className="link-button" aria-current={item.date === date ? "date" : undefined} onClick={() => pick(item.date)}>{dayLabel(item.date)}</button></th>
           {[item.exercise, item.walking, item.burned, item.eaten].map((value, index) => <td key={index}>{value === null ? "—" : whole(value)}</td>)}</tr>)}</tbody></table></div>}
-      <p className="ai-footnote">Lo quemado es solo ejercicio y caminata: no incluye lo que tu cuerpo gasta en reposo. También puedes pedirle a Claude que lo anote.</p>
+      <p className="ai-footnote">«Quemado» es solo ejercicio y caminata. El gasto total suma además tu gasto en reposo y un 20 % por la digestión y el movimiento normal del día. Es una estimación: no la uses para comer muy poco. También puedes pedirle a Claude que lo anote.</p>
     </section>
   );
 }

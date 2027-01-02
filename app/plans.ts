@@ -25,7 +25,7 @@ export type Strategy = {
 export type Progress = { id: string; strategyId: string; at: number; value: number; updatedAt: number };
 export type MeasureKey = "weight" | "fat" | "waist" | "hip" | "neck" | "chest" | "arm" | "thigh" | "pulse";
 export type Measure = { id: string; at: number; note: string; updatedAt: number } & Record<MeasureKey, number | null>;
-export type BodyProfile = { id: "me"; height: number | null; sex: "female" | "male" | null; goalWeight: number | null; updatedAt: number };
+export type BodyProfile = { id: "me"; height: number | null; sex: "female" | "male" | null; goalWeight: number | null; /** AAAA-MM-DD */ birth: string | null; updatedAt: number };
 /** load: kilograms. kcal: what this exercise burned. null: not said. */
 export type Exercise = { name: string; sets: number | null; reps: number | null; load: number | null; minutes: number | null; kcal: number | null };
 /** kcal: the total for the whole workout, when it is known; it wins over the sum of its exercises. */

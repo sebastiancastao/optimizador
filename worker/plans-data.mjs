@@ -44,6 +44,13 @@ function sourceFrom(value) {
   return { title: recordText(value.title, plansLimits.sourceTitle) || url, url };
 }
 
+/** A real calendar date (AAAA-MM-DD) from 1900 on, or null. */
+function birthFrom(value) {
+  if (typeof value !== "string" || !/^(19|20)\d{2}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(value + "T00:00:00Z");
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value) && date.getTime() < Date.now() ? value : null;
+}
+
 const planParsers = {
   strategies(item) {
     const name = recordText(item.name, plansLimits.name);
@@ -79,7 +86,7 @@ const planParsers = {
     return Object.values(values).some((value) => value !== null) ? { at: item.at, ...values, note: recordText(item.note, plansLimits.note) } : null;
   },
   profile(item) {
-    return item.id === "me" ? { height: planNumber(item.height, 90, 250), sex: ["female", "male"].includes(item.sex) ? item.sex : null, goalWeight: planNumber(item.goalWeight, 20, 400) } : null;
+    return item.id === "me" ? { height: planNumber(item.height, 90, 250), sex: ["female", "male"].includes(item.sex) ? item.sex : null, goalWeight: planNumber(item.goalWeight, 20, 400), birth: birthFrom(item.birth) } : null;
   },
   workouts(item) {
     if (!recordTime(item.at)) return null;

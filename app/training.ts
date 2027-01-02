@@ -43,6 +43,25 @@ export function recentDays(plans: Plans | null | undefined, now: number, days: n
   return Array.from({ length: days }, (_, index) => energyDay(plans, dayKey(noon - index * DAY)));
 }
 
+/** Daily life without exercise (digestion, sitting, moving around the house) over complete rest: the usual factor for a sedentary day. */
+const DAILY_LIFE = 1.2;
+/** With less food than this share of the resting energy, it is more likely that meals were not written down. */
+const ENOUGH_FOOD = 0.6;
+export type Balance = {
+  /** What you burned in the day, rest included. null without the resting energy. */
+  spent: number | null;
+  /** Eaten minus spent: negative is a deficit. null when it would mislead, and why says so. */
+  balance: number | null; why: string | null;
+};
+
+export function dayBalance(day: EnergyDay, resting: number | null, today: string): Balance {
+  if (resting === null) return { spent: null, balance: null, why: null };
+  const spent = Math.round((resting * DAILY_LIFE + (day.burned ?? 0)) / 10) * 10;
+  const why = day.eaten === null ? "No hay comidas con calorías anotadas." : day.unknownMeals ? "Hay comidas sin calorías." : day.date >= today ? "El día todavía no termina."
+    : day.eaten < resting * ENOUGH_FOOD ? "Parece que faltan comidas por anotar." : null;
+  return { spent, balance: why ? null : Math.round((day.eaten! - spent) / 10) * 10, why };
+}
+
 const decimal = (value: number) => value.toLocaleString("es-CO", { maximumFractionDigits: 2 });
 /** «Sentadilla · 4 × 10 · 60 kg · 120 kcal», with only what is known. */
 export function exerciseText({ name, sets, reps, load, minutes, kcal }: Exercise) {
@@ -51,11 +70,12 @@ export function exerciseText({ name, sets, reps, load, minutes, kcal }: Exercise
 }
 
 /** For Claude through the MCP server. */
-export function energyDayPayload(day: EnergyDay) {
+export function energyDayPayload(day: EnergyDay, balance?: Balance) {
   return {
     fecha: day.date, kcalEjercicio: day.exercise, kcalCaminando: day.walking, kcalQuemadas: day.burned, kcalConsumidas: day.eaten, proteinaG: day.protein,
     ...(day.unknownMeals ? { comidasSinCalorias: day.unknownMeals } : {}),
-    nota: "null es sin registrar. Lo quemado no incluye el gasto en reposo.",
+    nota: "null es sin registrar. kcalQuemadas no incluye el gasto en reposo.",
+    ...(balance && balance.spent !== null ? { gastoTotalEstimado: balance.spent, balanceEstimado: balance.balance, ...(balance.why ? { sinBalancePorque: balance.why } : {}) } : {}),
     entrenamientos: day.workouts.map((workout) => ({
       id: workout.id, nombre: workout.name || null, kcal: workoutKcal(workout), nota: workout.note || undefined,
       ejercicios: workout.exercises.map(({ name, sets, reps, load, minutes, kcal }) => ({ nombre: name, series: sets, repeticiones: reps, pesoKg: load, minutos: minutes, kcal })),

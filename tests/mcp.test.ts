@@ -387,6 +387,10 @@ test("pulso_fitness also saves food and exercise, without any body measurement",
   const both = await call("pulso_fitness", { pesoKg: 80, consumo: [{ nombre: "Cena", kcal: 500 }] });
   assert.equal(both.error, false, both.text);
   assert.equal(both.data.entrenamientosYCalorias.length, 2);
+  const rest = await call("pulso_fitness", { fechaDeNacimiento: "1996-02-10", estaturaCm: 180, sexo: "hombre" });
+  assert.ok(rest.data.gastoEnReposo.kcalAlDia > 1700 && rest.data.gastoEnReposo.kcalAlDia < 1900, rest.text);
+  assert.ok(rest.data.entrenamientosYCalorias.every((item: { gastoTotalEstimado: number; balanceEstimado: number | null }) => item.gastoTotalEstimado > 2000 && item.balanceEstimado === null));
+  assert.equal((await call("pulso_fitness", { fechaDeNacimiento: "1996-02-31" })).error, true);
   const nothing = await call("pulso_fitness", { nota: "Almorcé pollo" });
   assert.equal(nothing.error, true);
   assert.match(nothing.text, /"consumo":\[/);

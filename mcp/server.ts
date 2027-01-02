@@ -31,7 +31,7 @@ import { analysisPayload } from "../app/saved-analyses";
 import { learnedPayload, learnFrom } from "../app/learning";
 import { areaLabels, catalogTopic, knowledgePayload, studySuggestions, suggestionPayload, topicPayload, topicsForStrategy } from "../app/knowledge";
 import { strategyPayload } from "../app/strategy";
-import { type EnergyDay, energyDay, energyDayPayload, recentDays } from "../app/training";
+import { dayBalance, energyDay, energyDayPayload, recentDays } from "../app/training";
 import { newRecordId } from "../app/checkins";
 import { pointsBalance, wellbeingPayload, wellbeingPoints } from "../app/wellbeing";
 import { historyPayload } from "../app/wellbeing-history";
@@ -289,7 +289,7 @@ function addEnergy(before: Plans | undefined, { fecha, entrenamiento, caminata, 
     plans,
     days(saved: Plans | undefined) {
       if (written.some(({ kind, id }) => !livePlans(saved, kind).some((item) => item.id === id))) throw new PulsoError("Pulso no pudo guardar todo: puede que el historial de Fitness esté lleno o que la app publicada sea una versión anterior.");
-      return [...touched].sort().map((date): EnergyDay => energyDay(saved, date)).map(energyDayPayload);
+      return [...touched].sort().map((date) => energyDayPayload(energyDay(saved, date)));
     },
   };
 }
@@ -820,18 +820,19 @@ export function createServer(env: Env) {
   const range = (key: MeasureKey) => z.number().min(measureRanges[key][0]).max(measureRanges[key][1]).optional();
   server.registerTool("pulso_fitness", {
     title: "Fitness: medidas, comidas y ejercicios",
-    description: "Las medidas del usuario, su tendencia, composición corporal, ejercicio semanal y su relación con su energía y trabajo, y sus entrenamientos y calorías de los últimos 14 días. " +
+    description: "Las medidas del usuario, su tendencia, composición corporal, cuántas calorías gasta en reposo, el balance aproximado de cada día, ejercicio semanal y su relación con su energía y trabajo, y sus entrenamientos y calorías de los últimos 14 días. " +
       "Sin datos solo lo lee. También registra: medidas corporales, su perfil, comidas («consumo»), ejercicios («entrenamiento») y caminatas («caminata»). Nada es obligatorio: las comidas y los ejercicios no necesitan ninguna medida ni calorías. Registra únicamente lo que el usuario haya dicho. No es un diagnóstico.",
     inputSchema: {
       pesoKg: range("weight"), grasaPorcentaje: range("fat"), cinturaCm: range("waist"), caderaCm: range("hip"), cuelloCm: range("neck"), pechoCm: range("chest"), brazoCm: range("arm"), musloCm: range("thigh"), pulsoEnReposo: range("pulse"),
       fecha: localDate.optional().describe("Cuándo se midió, comió o entrenó; ahora si se omite"), nota: z.string().trim().max(plansLimits.note).optional(),
-      estaturaCm: z.number().min(90).max(250).optional(), sexo: z.enum(["mujer", "hombre"]).optional().describe("Solo para la fórmula de grasa corporal"), pesoObjetivoKg: z.number().min(20).max(400).nullable().optional(),
+      estaturaCm: z.number().min(90).max(250).optional(), sexo: z.enum(["mujer", "hombre"]).optional().describe("Solo para las fórmulas de grasa corporal y gasto en reposo"),
+      fechaDeNacimiento: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("AAAA-MM-DD; para estimar el gasto en reposo"), pesoObjetivoKg: z.number().min(20).max(400).nullable().optional(),
       ...energyShape,
     },
     annotations: write,
   }, tool(async (args: {
     pesoKg?: number; grasaPorcentaje?: number; cinturaCm?: number; caderaCm?: number; cuelloCm?: number; pechoCm?: number; brazoCm?: number; musloCm?: number; pulsoEnReposo?: number;
-    fecha?: string; nota?: string; estaturaCm?: number; sexo?: "mujer" | "hombre"; pesoObjetivoKg?: number | null;
+    fecha?: string; nota?: string; estaturaCm?: number; sexo?: "mujer" | "hombre"; fechaDeNacimiento?: string; pesoObjetivoKg?: number | null;
   } & EnergyArgs) => {
     const now = Date.now();
     let current = await request(env, "GET");
@@ -851,13 +852,14 @@ export function createServer(env: Env) {
       plans = putPlan(plans, "measures", newMeasure(values, at, args.nota));
     }
     const before = livePlans(plans, "profile")[0];
-    const profiled = args.estaturaCm !== undefined || args.sexo !== undefined || args.pesoObjetivoKg !== undefined;
+    const profiled = args.estaturaCm !== undefined || args.sexo !== undefined || args.pesoObjetivoKg !== undefined || args.fechaDeNacimiento !== undefined;
     if (profiled) {
       const profile: BodyProfile = {
         id: "me", height: args.estaturaCm ?? before?.height ?? null, sex: args.sexo ? ({ mujer: "female", hombre: "male" } as const)[args.sexo] : before?.sex ?? null,
-        goalWeight: args.pesoObjetivoKg === undefined ? before?.goalWeight ?? null : args.pesoObjetivoKg, updatedAt: Math.max(now, (before?.updatedAt ?? 0) + 1),
+        goalWeight: args.pesoObjetivoKg === undefined ? before?.goalWeight ?? null : args.pesoObjetivoKg, birth: args.fechaDeNacimiento ?? before?.birth ?? null, updatedAt: Math.max(now, (before?.updatedAt ?? 0) + 1),
       };
       plans = putPlan(plans, "profile", profile);
+      if (profile.birth && !livePlans(plans, "profile")[0]?.birth) throw new PulsoError("La fecha de nacimiento no es válida. Usa AAAA-MM-DD.");
     }
     // One note for everything: it goes with the measurement, or else with the workout.
     const workout = args.entrenamiento && !measured && args.nota ? { ...args.entrenamiento, nota: args.entrenamiento.nota ?? args.nota } : args.entrenamiento;
@@ -867,8 +869,9 @@ export function createServer(env: Env) {
     const days = change?.days(current.settings?.plans);
     const profile = livePlans(current.settings?.plans, "profile")[0] ?? null;
     const findings = systemFindings(current.tasks, now, live(current.settings?.wellbeing, "checkins"));
-    return { ...(measured || profiled || days ? { guardado: true } : {}), ...(days ? { dias: days } : {}), ...(args.nota && !measured && !workout ? { aviso: "La nota no se guardó: las comidas y caminatas no llevan nota." } : {}), ...fitnessPayload(fitness(livePlans(current.settings?.plans, "measures"), profile, current.tasks, findings, now), profile),
-      entrenamientosYCalorias: recentDays(current.settings?.plans, now, 14).filter(({ empty }) => !empty).map(energyDayPayload) };
+    const data = fitness(livePlans(current.settings?.plans, "measures"), profile, current.tasks, findings, now);
+    return { ...(measured || profiled || days ? { guardado: true } : {}), ...(days ? { dias: days } : {}), ...(args.nota && !measured && !workout ? { aviso: "La nota no se guardó: las comidas y caminatas no llevan nota." } : {}), ...fitnessPayload(data, profile),
+      entrenamientosYCalorias: recentDays(current.settings?.plans, now, 14).filter(({ empty }) => !empty).map((day) => energyDayPayload(day, dayBalance(day, data.resting?.kcal ?? null, dayKey(now)))) };
   }));
 
   server.registerTool("pulso_registrar_entrenamiento_y_calorias", {
